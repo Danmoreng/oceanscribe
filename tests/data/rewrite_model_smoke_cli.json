@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "cases": [
+    {
+      "id": "native-smoke-no-op",
+      "name": "Native smoke no-op",
+      "language": "en",
+      "text": "Keep this text unchanged.",
+      "checks": [
+        {
+          "type": "equalsNormalized",
+          "value": "Keep this text unchanged."
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,3 @@
+#include "resource.h"
+
+IDI_OCEANSCRIBE ICON "../../../assets/app-icon.ico"
