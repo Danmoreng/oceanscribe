@@ -36,7 +36,6 @@ public:
     void set_appearance(app::OverlayAppearance appearance);
     void set_theme(app::ColorTheme theme);
     void set_hotkey_label(std::string label);
-    void set_animation_refresh_rate(float refresh_rate);
     void animation_frame();
     void update(const app::AppSnapshot& snapshot, std::string notice = {});
     void show_near(const TargetContext& target);

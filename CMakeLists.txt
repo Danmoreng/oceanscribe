@@ -120,6 +120,7 @@ add_executable(oceanscribe-app-controller-tests
     tests/app_controller_live_test.cpp
     src/app/app_controller.cpp
     src/app/worker_process.cpp
+    src/ui/settings_actions.cpp
 )
 target_include_directories(oceanscribe-app-controller-tests PRIVATE
     src
@@ -170,7 +171,9 @@ if(OCEANSCRIBE_BUILD_UI)
             src/platform/win/win_pipeline_debug_window.cpp
             src/platform/win/win_settings_window.cpp
             src/platform/win/win_text_injector.cpp
+            src/ui/imgui_overlay_view.cpp
             src/ui/imgui_settings_view.cpp
+            src/ui/settings_actions.cpp
             src/protocol/jsonl_protocol.cpp
             src/app/app_controller.cpp
             src/app/model_discovery.cpp
@@ -213,7 +216,9 @@ if(OCEANSCRIBE_BUILD_UI)
             src/platform/linux/linux_imgui_renderer.cpp
             src/platform/linux/linux_x11.cpp
             src/ui/imgui_dictation_window.cpp
+            src/ui/imgui_overlay_view.cpp
             src/ui/imgui_settings_view.cpp
+            src/ui/settings_actions.cpp
             src/protocol/jsonl_protocol.cpp
             src/app/app_controller.cpp
             src/app/model_discovery.cpp

@@ -76,6 +76,11 @@ recording shortcut, and independent compute devices. The overlay uses live
 microphone spectrum data while recording and a separate deterministic animation
 while final cleanup is running.
 
+The complete ImGui overlay layout, animation state, language menu, and settings
+actions are shared. Platform hosts only own native windows, focus and hotkey
+integration, text insertion, DPI handling, and the OpenGL or Direct3D texture
+used by the shared overlay view.
+
 ## Validation
 
 The repository provides unit and integration coverage for JSONL framing,

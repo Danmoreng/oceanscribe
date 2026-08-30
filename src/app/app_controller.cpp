@@ -143,7 +143,6 @@ bool AppController::start_recording_locked(bool clear_transcript) {
         state_.pipeline_debug = {};
         state_.live_text.clear();
         state_.raw_final_text.clear();
-        state_.rewritten_text.clear();
         state_.insertion_confirmation_required = false;
         state_.error.clear();
         dictation_id_ = next_id_locked("dictation");
@@ -205,7 +204,6 @@ void AppController::cancel_recording() {
         state_.status = "Cleanup result discarded - ready for another dictation";
         state_.live_text.clear();
         state_.raw_final_text.clear();
-        state_.rewritten_text.clear();
         state_.insertion_confirmation_required = false;
         state_.pipeline_debug = {};
         session_id_.clear();
@@ -449,7 +447,6 @@ void AppController::handle_asr_message(const nlohmann::json& message) {
         state_.status = "Cancelled - ready for another dictation";
         state_.live_text.clear();
         state_.raw_final_text.clear();
-        state_.rewritten_text.clear();
         state_.insertion_confirmation_required = false;
         state_.pipeline_debug = {};
         language_restart_pending_ = false;
@@ -505,7 +502,6 @@ void AppController::handle_rewrite_message(const nlohmann::json& message) {
                 "AI cleanup returned an empty result; the complete raw transcript was preserved.");
             return;
         }
-        state_.rewritten_text = cleaned;
         state_.live_text = cleaned;
         state_.pipeline_debug.composed_text = cleaned;
         state_.pipeline_debug.rewrite_request_status = "Completed";
@@ -607,7 +603,6 @@ void AppController::clear_active_rewrite_locked() {
 }
 
 void AppController::complete_with_raw_fallback_locked(std::string status, std::string error) {
-    state_.rewritten_text = state_.raw_final_text;
     state_.live_text = state_.raw_final_text;
     state_.pipeline_debug.composed_text = state_.raw_final_text;
     state_.insertion_confirmation_required = true;
@@ -631,7 +626,6 @@ void AppController::finish_dictation_locked() {
         }
         return;
     }
-    state_.rewritten_text = state_.raw_final_text;
     state_.live_text = state_.raw_final_text;
     state_.insertion_confirmation_required = false;
     state_.status = "Dictation complete using the final raw transcript";
@@ -649,12 +643,6 @@ void AppController::set_error_locked(std::string message) {
 
 std::string AppController::next_id_locked(const char* prefix) {
     return std::string(prefix) + "-" + std::to_string(++request_sequence_);
-}
-
-bool CanToggle(const AppSnapshot& snapshot) {
-    return snapshot.mode == DictationMode::Ready ||
-        snapshot.mode == DictationMode::Complete ||
-        snapshot.mode == DictationMode::Recording;
 }
 
 bool CanCancel(const AppSnapshot& snapshot) {
@@ -680,24 +668,9 @@ bool CanSetComputeDevice(const AppSnapshot& snapshot) {
     return CanSetCleanupMode(snapshot);
 }
 
-std::string LanguageLabel(const AppSnapshot& snapshot) {
-    return "Language: " + std::string(LanguageDisplayName(snapshot.language));
-}
-
-const char* PrimaryButtonLabel(const AppSnapshot& snapshot) {
-    switch (snapshot.mode) {
-    case DictationMode::Recording: return "Stop dictation";
-    case DictationMode::StartingRecording: return "Opening microphone...";
-    case DictationMode::Finalizing: return "Finalizing transcript...";
-    case DictationMode::Complete:
-        return snapshot.insertion_confirmation_required
-            ? "Insert text" : "Start another dictation";
-    case DictationMode::Ready: return "Start dictation";
-    case DictationMode::Error: return "Unavailable";
-    case DictationMode::Starting: return "Loading speech model...";
-    case DictationMode::Cancelling: return "Cancelling...";
-    }
-    return "Start dictation";
+const std::string& TextForInsertion(const AppSnapshot& snapshot) {
+    if (!snapshot.live_text.empty()) return snapshot.live_text;
+    return snapshot.raw_final_text;
 }
 
 } // namespace oceanscribe::app

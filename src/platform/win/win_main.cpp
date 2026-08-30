@@ -15,6 +15,7 @@
 #include "platform/win/resource.h"
 #include "platform/win/win_settings_window.hpp"
 #include "platform/win/win_text_injector.hpp"
+#include "ui/settings_actions.hpp"
 
 #include <algorithm>
 #include <array>
@@ -537,9 +538,7 @@ private:
         unregister_session_hotkeys();
         animation_scheduler_.pause();
         overlay_.hide();
-        const std::string& text = !snapshot.rewritten_text.empty()
-            ? snapshot.rewritten_text
-            : (!snapshot.raw_final_text.empty() ? snapshot.raw_final_text : snapshot.live_text);
+        const std::string& text = app::TextForInsertion(snapshot);
         if (text.empty()) return;
 
         std::string error;
@@ -568,10 +567,7 @@ private:
     void configure_overlay_animation() {
         const UINT refresh_rate = MonitorRefreshRate(overlay_.window());
         if (animation_scheduler_available_) {
-            overlay_.set_animation_refresh_rate(static_cast<float>(refresh_rate));
             animation_scheduler_.start(refresh_rate);
-        } else {
-            overlay_.set_animation_refresh_rate(60.0F);
         }
     }
 
@@ -716,19 +712,7 @@ private:
     }
 
     ui::SettingsViewModel settings_view_model(const app::AppSnapshot& snapshot) const {
-        ui::SettingsViewModel model;
-        model.settings = settings_;
-        model.settings.language = snapshot.language;
-        model.settings.cleanup_mode = snapshot.cleanup_mode;
-        model.settings.asr_device = snapshot.asr_use_gpu
-            ? app::ComputeDevice::Gpu : app::ComputeDevice::Cpu;
-        model.settings.rewrite_device = snapshot.rewrite_use_gpu
-            ? app::ComputeDevice::Gpu : app::ComputeDevice::Cpu;
-        model.asr_model_name = snapshot.asr_model_name;
-        model.rewrite_model_name = snapshot.rewrite_model_name;
-        model.device_controls_enabled = app::CanSetComputeDevice(snapshot);
-        model.notice = settings_notice_;
-        return model;
+        return ui::BuildSettingsViewModel(snapshot, settings_, settings_notice_);
     }
 
     void show_settings() {
@@ -749,64 +733,16 @@ private:
     }
 
     void apply_settings_action(ui::SettingsAction action) {
-        if (ui::IsLanguageSelection(action)) {
-            const std::size_t index = ui::LanguageSelectionIndex(action);
-            if (index < app::kLanguageOptions.size()) {
-                select_language(std::string(app::kLanguageOptions[index].code));
-                settings_window_.update(settings_view_model(controller_.snapshot()));
-            }
-            return;
-        }
-        if (action == ui::SettingsAction::CleanupOff ||
-            action == ui::SettingsAction::CleanupAi) {
-            const app::CleanupMode mode = action == ui::SettingsAction::CleanupAi
-                ? app::CleanupMode::Ai : app::CleanupMode::Off;
-            if (controller_.set_cleanup_mode(mode)) {
-                settings_.cleanup_mode = mode;
-                persist_settings();
-            }
-            settings_window_.update(settings_view_model(controller_.snapshot()));
-            return;
-        }
-        if (action == ui::SettingsAction::OverlayGlass ||
-            action == ui::SettingsAction::OverlaySolid) {
-            settings_.overlay_appearance = action == ui::SettingsAction::OverlaySolid
-                ? app::OverlayAppearance::Solid
-                : app::OverlayAppearance::Glass;
+        const ui::SettingsActionResult result = ui::ApplySettingsAction(
+            action, controller_, settings_, pending_devices_);
+        if (result.appearance_changed) {
             overlay_.set_appearance(settings_.overlay_appearance);
-            persist_settings();
-            settings_window_.update(settings_view_model(controller_.snapshot()));
-            return;
         }
-        if (action == ui::SettingsAction::ThemeDark ||
-            action == ui::SettingsAction::ThemeLight) {
-            settings_.color_theme = action == ui::SettingsAction::ThemeLight
-                ? app::ColorTheme::Light
-                : app::ColorTheme::Dark;
+        if (result.theme_changed) {
             overlay_.set_theme(settings_.color_theme);
             pipeline_debug_window_.set_theme(settings_.color_theme);
-            persist_settings();
-            settings_window_.update(settings_view_model(controller_.snapshot()));
-            return;
         }
-        bool changed = false;
-        if (action == ui::SettingsAction::AsrCpu || action == ui::SettingsAction::AsrGpu) {
-            const bool gpu = action == ui::SettingsAction::AsrGpu;
-            changed = controller_.set_asr_device(gpu);
-            if (changed) {
-                pending_devices_.asr_device = gpu
-                    ? app::ComputeDevice::Gpu : app::ComputeDevice::Cpu;
-            }
-        } else if (
-            action == ui::SettingsAction::RewriteCpu ||
-            action == ui::SettingsAction::RewriteGpu) {
-            const bool gpu = action == ui::SettingsAction::RewriteGpu;
-            changed = controller_.set_rewrite_device(gpu);
-            if (changed) {
-                pending_devices_.rewrite_device = gpu
-                    ? app::ComputeDevice::Gpu : app::ComputeDevice::Cpu;
-            }
-        }
+        if (result.persist) persist_settings();
         settings_window_.update(settings_view_model(controller_.snapshot()));
     }
 

@@ -1,4 +1,5 @@
 #include "app/app_controller.hpp"
+#include "ui/settings_actions.hpp"
 
 #include <cassert>
 #include <chrono>
@@ -57,6 +58,20 @@ int main() {
     assert(!raw_ready.rewrite_ready);
     assert(raw_ready.cleanup_mode == CleanupMode::Off);
 
+    oceanscribe::app::AppSettings shared_settings;
+    oceanscribe::app::PendingDeviceSettings shared_pending_devices;
+    const auto theme_change = oceanscribe::ui::ApplySettingsAction(
+        oceanscribe::ui::SettingsAction::ThemeLight,
+        raw_controller,
+        shared_settings,
+        shared_pending_devices);
+    assert(theme_change.persist && theme_change.theme_changed);
+    assert(shared_settings.color_theme == oceanscribe::app::ColorTheme::Light);
+    const auto shared_settings_model = oceanscribe::ui::BuildSettingsViewModel(
+        raw_controller.snapshot(), shared_settings, "test notice");
+    assert(shared_settings_model.settings.color_theme == oceanscribe::app::ColorTheme::Light);
+    assert(shared_settings_model.notice == "test notice");
+
     raw_controller.toggle_recording();
     const auto raw_recording = wait_until(raw_controller, [](const auto& state) {
         return state.mode == DictationMode::Recording &&
@@ -74,7 +89,8 @@ int main() {
     });
     assert(raw_complete.raw_final_text ==
         "Ich teste die lokale Spracherkennung mit mehreren stabilen Wörtern im Diktat und llama_rewriter.cpp weiter final 1");
-    assert(raw_complete.rewritten_text == raw_complete.raw_final_text);
+    assert(raw_complete.live_text == raw_complete.raw_final_text);
+    assert(oceanscribe::app::TextForInsertion(raw_complete) == raw_complete.live_text);
 
     assert(raw_controller.set_cleanup_mode(CleanupMode::Ai));
     const auto cleanup_ready = wait_until(raw_controller, [](const auto& state) {
@@ -114,13 +130,14 @@ int main() {
         return state.mode == DictationMode::Complete;
     });
     assert(cleaned_complete.raw_final_text.find("weiter final ") != std::string::npos);
-    assert(cleaned_complete.rewritten_text ==
+    assert(cleaned_complete.live_text ==
         "Cleaned: " + cleaned_complete.raw_final_text);
+    assert(oceanscribe::app::TextForInsertion(cleaned_complete) == cleaned_complete.live_text);
     assert(cleaned_complete.pipeline_debug.rewrite_decision.find(
         "Accepted") != std::string::npos);
-    const std::string committed = cleaned_complete.rewritten_text;
+    const std::string committed = cleaned_complete.live_text;
     std::this_thread::sleep_for(200ms);
-    assert(raw_controller.snapshot().rewritten_text == committed);
+    assert(raw_controller.snapshot().live_text == committed);
 
     raw_controller.set_language("en-US");
     raw_controller.toggle_recording();
@@ -141,8 +158,8 @@ int main() {
     });
     assert(switched_final.raw_final_text.find("further final ") != std::string::npos);
     assert(switched_final.raw_final_text.find("weiter final ") != std::string::npos);
-    assert(switched_final.rewritten_text.starts_with("Cleaned: "));
-    assert(switched_final.rewritten_text.find("weiter final ") != std::string::npos);
+    assert(switched_final.live_text.starts_with("Cleaned: "));
+    assert(switched_final.live_text.find("weiter final ") != std::string::npos);
 
     assert(raw_controller.set_cleanup_mode(CleanupMode::Off));
     const auto disabled = raw_controller.snapshot();
@@ -168,7 +185,7 @@ int main() {
     });
     assert(failed_complete.pipeline_debug.rewrite_decision.find(
         "Preserved raw") != std::string::npos);
-    assert(failed_complete.rewritten_text.find("weiter final 1") != std::string::npos);
+    assert(failed_complete.live_text.find("weiter final 1") != std::string::npos);
 
     auto truncating_config = config(CleanupMode::Ai);
     truncating_config.rewrite_model = "truncate-rewrite.gguf";
@@ -186,7 +203,7 @@ int main() {
     const auto preserved_complete = wait_until(truncating_controller, [](const auto& state) {
         return state.mode == DictationMode::Complete;
     });
-    assert(preserved_complete.rewritten_text == preserved_complete.raw_final_text);
+    assert(preserved_complete.live_text == preserved_complete.raw_final_text);
     assert(preserved_complete.pipeline_debug.rewrite_decision.find(
         "Preserved raw") != std::string::npos);
 

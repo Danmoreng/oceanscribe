@@ -61,7 +61,6 @@ struct AppSnapshot {
     std::string status = "Starting local speech recognition...";
     std::string live_text;
     std::string raw_final_text;
-    std::string rewritten_text;
     std::string error;
     std::string asr_model_name;
     std::string rewrite_model_name;
@@ -126,12 +125,10 @@ private:
     std::string dictation_id_;
 };
 
-[[nodiscard]] bool CanToggle(const AppSnapshot& snapshot);
 [[nodiscard]] bool CanCancel(const AppSnapshot& snapshot);
 [[nodiscard]] bool CanSetLanguage(const AppSnapshot& snapshot);
 [[nodiscard]] bool CanSetCleanupMode(const AppSnapshot& snapshot);
 [[nodiscard]] bool CanSetComputeDevice(const AppSnapshot& snapshot);
-[[nodiscard]] const char* PrimaryButtonLabel(const AppSnapshot& snapshot);
-[[nodiscard]] std::string LanguageLabel(const AppSnapshot& snapshot);
+[[nodiscard]] const std::string& TextForInsertion(const AppSnapshot& snapshot);
 
 } // namespace oceanscribe::app

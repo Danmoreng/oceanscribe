@@ -37,10 +37,6 @@ std::filesystem::path EnvironmentPath(const char* name) {
 
 } // namespace
 
-bool IsSupportedLanguage(const std::string& language) {
-    return IsSupportedLanguageCode(language);
-}
-
 OverlayAppearance ParseOverlayAppearance(const nlohmann::json& document) {
     const auto value = document.find("overlayAppearance");
     if (value != document.end() && value->is_string() &&

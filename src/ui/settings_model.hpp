@@ -10,7 +10,6 @@ namespace oceanscribe::ui {
 enum class SettingsAction {
     NoAction,
     Close,
-    ToggleLanguageMenu,
     CleanupOff,
     CleanupAi,
     OverlayGlass,
@@ -43,10 +42,6 @@ struct SettingsViewModel {
     std::string asr_model_name;
     std::string rewrite_model_name;
     bool device_controls_enabled = true;
-    bool language_menu_open = false;
-    int language_menu_scroll = 0;
-    int language_menu_highlight = -1;
-    bool language_select_hovered = false;
     bool hotkey_capture_active = false;
     std::string notice;
 };

@@ -67,7 +67,6 @@ struct PendingDeviceSettings {
     std::optional<ComputeDevice> rewrite_device;
 };
 
-[[nodiscard]] bool IsSupportedLanguage(const std::string& language);
 [[nodiscard]] CleanupMode ParseCleanupMode(const std::string& value);
 [[nodiscard]] const char* ComputeDeviceName(ComputeDevice device);
 [[nodiscard]] const char* OverlayAppearanceName(OverlayAppearance appearance);
