@@ -152,6 +152,8 @@ the most recent external focus target. Wayland support is not implemented.
 
 Settings are stored in `$XDG_CONFIG_HOME/oceanscribe/settings.json`, or
 `~/.config/oceanscribe/settings.json` when `XDG_CONFIG_HOME` is unset.
+The 100%, 125%, and 150% overlay scale presets enlarge the overlay text,
+controls, spacing, and window together without changing the Settings window.
 
 ## AI cleanup
 

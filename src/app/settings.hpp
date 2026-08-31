@@ -39,6 +39,7 @@ struct ScreenSize {
 };
 
 inline constexpr ScreenSize kDefaultOverlaySize{560, 180};
+inline constexpr int kDefaultOverlayScalePercent = 100;
 
 struct GlobalHotkey {
     std::string key = "R";
@@ -57,6 +58,7 @@ struct AppSettings {
     ComputeDevice rewrite_device = ComputeDevice::Cpu;
     OverlayAppearance overlay_appearance = OverlayAppearance::Solid;
     ColorTheme color_theme = ColorTheme::Dark;
+    int overlay_scale_percent = kDefaultOverlayScalePercent;
     GlobalHotkey record_hotkey;
     std::optional<ScreenPosition> overlay_position;
     std::optional<ScreenSize> overlay_size = kDefaultOverlaySize;
@@ -71,6 +73,8 @@ struct PendingDeviceSettings {
 [[nodiscard]] const char* ComputeDeviceName(ComputeDevice device);
 [[nodiscard]] const char* OverlayAppearanceName(OverlayAppearance appearance);
 [[nodiscard]] const char* ColorThemeName(ColorTheme theme);
+[[nodiscard]] bool IsSupportedOverlayScalePercent(int percent);
+[[nodiscard]] float OverlayScaleFactor(const AppSettings& settings);
 [[nodiscard]] bool IsSupportedHotkeyKey(std::string_view key);
 [[nodiscard]] bool IsValidGlobalHotkey(const GlobalHotkey& hotkey);
 [[nodiscard]] std::string GlobalHotkeyName(const GlobalHotkey& hotkey);

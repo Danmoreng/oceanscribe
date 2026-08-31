@@ -287,6 +287,7 @@ ImGuiSettingsViewResult RenderImGuiSettingsView(const SettingsViewModel& model) 
     ImGui::EndGroup();
 
     ImGui::Dummy(ImVec2(0.0F, 14.0F));
+    ImGui::BeginGroup();
     SectionLabel("COLOR THEME", palette);
     if (SegmentedButton(
             "##dark", "Dark", model.settings.color_theme == app::ColorTheme::Dark,
@@ -299,6 +300,28 @@ ImGuiSettingsViewResult RenderImGuiSettingsView(const SettingsViewModel& model) 
             true, ImVec2(112.0F, 38.0F), palette)) {
         result.action = SettingsAction::ThemeLight;
     }
+    ImGui::EndGroup();
+    ImGui::SameLine(28.0F + half_width + 24.0F);
+    ImGui::BeginGroup();
+    SectionLabel("OVERLAY SCALE", palette);
+    if (SegmentedButton(
+            "##overlay-scale-100", "100%", model.settings.overlay_scale_percent == 100,
+            true, ImVec2(70.0F, 38.0F), palette)) {
+        result.action = SettingsAction::OverlayScale100;
+    }
+    ImGui::SameLine();
+    if (SegmentedButton(
+            "##overlay-scale-125", "125%", model.settings.overlay_scale_percent == 125,
+            true, ImVec2(70.0F, 38.0F), palette)) {
+        result.action = SettingsAction::OverlayScale125;
+    }
+    ImGui::SameLine();
+    if (SegmentedButton(
+            "##overlay-scale-150", "150%", model.settings.overlay_scale_percent == 150,
+            true, ImVec2(70.0F, 38.0F), palette)) {
+        result.action = SettingsAction::OverlayScale150;
+    }
+    ImGui::EndGroup();
 
     ImGui::Dummy(ImVec2(0.0F, 14.0F));
     SectionLabel("COMPUTE DEVICE", palette);

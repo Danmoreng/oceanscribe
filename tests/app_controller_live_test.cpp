@@ -67,9 +67,17 @@ int main() {
         shared_pending_devices);
     assert(theme_change.persist && theme_change.theme_changed);
     assert(shared_settings.color_theme == oceanscribe::app::ColorTheme::Light);
+    const auto scale_change = oceanscribe::ui::ApplySettingsAction(
+        oceanscribe::ui::SettingsAction::OverlayScale150,
+        raw_controller,
+        shared_settings,
+        shared_pending_devices);
+    assert(scale_change.persist && scale_change.overlay_scale_changed);
+    assert(shared_settings.overlay_scale_percent == 150);
     const auto shared_settings_model = oceanscribe::ui::BuildSettingsViewModel(
         raw_controller.snapshot(), shared_settings, "test notice");
     assert(shared_settings_model.settings.color_theme == oceanscribe::app::ColorTheme::Light);
+    assert(shared_settings_model.settings.overlay_scale_percent == 150);
     assert(shared_settings_model.notice == "test notice");
 
     raw_controller.toggle_recording();

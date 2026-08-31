@@ -29,6 +29,7 @@ int main() {
     expected.rewrite_device = oceanscribe::app::ComputeDevice::Cpu;
     expected.overlay_appearance = oceanscribe::app::OverlayAppearance::Solid;
     expected.color_theme = oceanscribe::app::ColorTheme::Light;
+    expected.overlay_scale_percent = 150;
     expected.record_hotkey = oceanscribe::app::GlobalHotkey{"F8", true, false, true, false};
     expected.overlay_position = oceanscribe::app::ScreenPosition{321, 654};
     expected.overlay_size = oceanscribe::app::ScreenSize{880, 440};
@@ -42,6 +43,8 @@ int main() {
     assert(loaded.rewrite_device == oceanscribe::app::ComputeDevice::Cpu);
     assert(loaded.overlay_appearance == oceanscribe::app::OverlayAppearance::Solid);
     assert(loaded.color_theme == oceanscribe::app::ColorTheme::Light);
+    assert(loaded.overlay_scale_percent == 150);
+    assert(oceanscribe::app::OverlayScaleFactor(loaded) == 1.5F);
     assert(loaded.record_hotkey == expected.record_hotkey);
     assert(oceanscribe::app::GlobalHotkeyName(loaded.record_hotkey) == "Ctrl+Shift+F8");
     assert(loaded.overlay_position.has_value());
@@ -53,7 +56,7 @@ int main() {
 
     {
         std::ofstream invalid(path, std::ios::binary | std::ios::trunc);
-        invalid << R"({"language":"unsupported","asrDevice":"other","rewriteDevice":4,"overlayPosition":{"x":"bad","y":2},"overlaySize":{"width":100,"height":99999}})";
+        invalid << R"({"language":"unsupported","asrDevice":"other","rewriteDevice":4,"overlayScalePercent":999,"overlayPosition":{"x":"bad","y":2},"overlaySize":{"width":100,"height":99999}})";
     }
     const auto defaults = oceanscribe::app::LoadSettings(path);
     assert(defaults.language == "auto");
@@ -62,6 +65,7 @@ int main() {
     assert(defaults.rewrite_device == oceanscribe::app::ComputeDevice::Cpu);
     assert(defaults.overlay_appearance == oceanscribe::app::OverlayAppearance::Solid);
     assert(defaults.color_theme == oceanscribe::app::ColorTheme::Dark);
+    assert(defaults.overlay_scale_percent == 100);
     assert(defaults.record_hotkey == oceanscribe::app::GlobalHotkey{});
     assert(oceanscribe::app::GlobalHotkeyName(defaults.record_hotkey) == "Alt+R");
     assert(!defaults.overlay_position.has_value());
@@ -77,6 +81,7 @@ int main() {
     assert(legacy.language == "en-US");
     assert(legacy.overlay_appearance == oceanscribe::app::OverlayAppearance::Solid);
     assert(legacy.color_theme == oceanscribe::app::ColorTheme::Dark);
+    assert(legacy.overlay_scale_percent == 100);
     assert(legacy.overlay_size == oceanscribe::app::kDefaultOverlaySize);
 
     oceanscribe::app::AppSettings reconciled;

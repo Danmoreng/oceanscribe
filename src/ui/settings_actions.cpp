@@ -72,6 +72,20 @@ SettingsActionResult ApplySettingsAction(
         return result;
     }
 
+    if (action == SettingsAction::OverlayScale100 ||
+        action == SettingsAction::OverlayScale125 ||
+        action == SettingsAction::OverlayScale150) {
+        const int percent = action == SettingsAction::OverlayScale100
+            ? 100
+            : action == SettingsAction::OverlayScale125 ? 125 : 150;
+        if (settings.overlay_scale_percent != percent) {
+            settings.overlay_scale_percent = percent;
+            result.persist = true;
+            result.overlay_scale_changed = true;
+        }
+        return result;
+    }
+
     if (action == SettingsAction::AsrCpu || action == SettingsAction::AsrGpu) {
         const bool gpu = action == SettingsAction::AsrGpu;
         if (controller.set_asr_device(gpu)) {

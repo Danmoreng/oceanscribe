@@ -35,6 +35,7 @@ public:
     void set_preferred_size(std::optional<SIZE> size);
     void set_appearance(app::OverlayAppearance appearance);
     void set_theme(app::ColorTheme theme);
+    void set_content_scale(float scale);
     void set_hotkey_label(std::string label);
     void animation_frame();
     void update(const app::AppSnapshot& snapshot, std::string notice = {});

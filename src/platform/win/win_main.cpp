@@ -15,6 +15,7 @@
 #include "platform/win/resource.h"
 #include "platform/win/win_settings_window.hpp"
 #include "platform/win/win_text_injector.hpp"
+#include "ui/imgui_overlay_view.hpp"
 #include "ui/settings_actions.hpp"
 
 #include <algorithm>
@@ -295,6 +296,7 @@ public:
         pipeline_debug_window_.set_theme(settings_.color_theme);
         overlay_.set_appearance(settings_.overlay_appearance);
         overlay_.set_theme(settings_.color_theme);
+        overlay_.set_content_scale(app::OverlayScaleFactor(settings_));
         overlay_.set_hotkey_label(app::GlobalHotkeyName(settings_.record_hotkey));
         if (settings_.overlay_size) {
             overlay_.set_preferred_size(SIZE{
@@ -733,6 +735,7 @@ private:
     }
 
     void apply_settings_action(ui::SettingsAction action) {
+        const int previous_scale_percent = settings_.overlay_scale_percent;
         const ui::SettingsActionResult result = ui::ApplySettingsAction(
             action, controller_, settings_, pending_devices_);
         if (result.appearance_changed) {
@@ -741,6 +744,30 @@ private:
         if (result.theme_changed) {
             overlay_.set_theme(settings_.color_theme);
             pipeline_debug_window_.set_theme(settings_.color_theme);
+        }
+        if (result.overlay_scale_changed) {
+            const int new_scale_percent = settings_.overlay_scale_percent;
+            if (settings_.overlay_size) {
+                settings_.overlay_size->width = std::clamp(
+                    static_cast<int>(std::lround(
+                        static_cast<float>(settings_.overlay_size->width) *
+                        static_cast<float>(new_scale_percent) /
+                        static_cast<float>(previous_scale_percent))),
+                    ui::kOverlayMinimumWidth * new_scale_percent / 100,
+                    ui::kOverlayMaximumWidth);
+                settings_.overlay_size->height = std::clamp(
+                    static_cast<int>(std::lround(
+                        static_cast<float>(settings_.overlay_size->height) *
+                        static_cast<float>(new_scale_percent) /
+                        static_cast<float>(previous_scale_percent))),
+                    ui::kOverlayMinimumHeight * new_scale_percent / 100,
+                    ui::kOverlayMaximumHeight);
+                overlay_.set_preferred_size(SIZE{
+                    settings_.overlay_size->width,
+                    settings_.overlay_size->height,
+                });
+            }
+            overlay_.set_content_scale(app::OverlayScaleFactor(settings_));
         }
         if (result.persist) persist_settings();
         settings_window_.update(settings_view_model(controller_.snapshot()));

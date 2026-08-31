@@ -4,6 +4,7 @@
 #include "ui/imgui_overlay_view.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <utility>
 
 #include <dwmapi.h>
@@ -45,6 +46,7 @@ struct WinOverlay::Impl {
     app::AppSnapshot snapshot;
     app::OverlayAppearance appearance = app::OverlayAppearance::Solid;
     app::ColorTheme theme = app::ColorTheme::Dark;
+    float content_scale = 1.0F;
     std::string notice;
     std::string hotkey_label = "Alt+R";
     std::function<void(std::string)> language_handler;
@@ -62,7 +64,9 @@ struct WinOverlay::Impl {
     RECT drag_start_window{};
     bool ocean_shader_error_reported = false;
 
-    float scale() const { return static_cast<float>(dpi) / 96.0F; }
+    float scale() const {
+        return static_cast<float>(dpi) / 96.0F * content_scale;
+    }
     float px(float value) const { return value * scale(); }
 
     void apply_language_menu_activation(bool open) {
@@ -266,9 +270,15 @@ struct WinOverlay::Impl {
         case WM_GETMINMAXINFO: {
             auto* limits = reinterpret_cast<MINMAXINFO*>(l_param);
             limits->ptMinTrackSize.x = MulDiv(
-                ui::kOverlayMinimumWidth, static_cast<int>(self->dpi), 96);
+                static_cast<int>(std::lround(
+                    static_cast<float>(ui::kOverlayMinimumWidth) * self->content_scale)),
+                static_cast<int>(self->dpi),
+                96);
             limits->ptMinTrackSize.y = MulDiv(
-                ui::kOverlayMinimumHeight, static_cast<int>(self->dpi), 96);
+                static_cast<int>(std::lround(
+                    static_cast<float>(ui::kOverlayMinimumHeight) * self->content_scale)),
+                static_cast<int>(self->dpi),
+                96);
             limits->ptMaxTrackSize.x = MulDiv(
                 ui::kOverlayMaximumWidth, static_cast<int>(self->dpi), 96);
             limits->ptMaxTrackSize.y = MulDiv(
@@ -478,6 +488,50 @@ void WinOverlay::set_theme(app::ColorTheme theme) {
     if (visible()) InvalidateRect(impl_->hwnd, nullptr, FALSE);
 }
 
+void WinOverlay::set_content_scale(float scale) {
+    const float previous = impl_->content_scale;
+    impl_->content_scale = std::clamp(scale, 1.0F, 1.5F);
+    if (!visible()) return;
+
+    RECT rect{};
+    if (GetWindowRect(impl_->hwnd, &rect) && previous > 0.0F) {
+        const float ratio = impl_->content_scale / previous;
+        const int minimum_width = MulDiv(
+            static_cast<int>(std::lround(
+                static_cast<float>(ui::kOverlayMinimumWidth) * impl_->content_scale)),
+            static_cast<int>(impl_->dpi),
+            96);
+        const int minimum_height = MulDiv(
+            static_cast<int>(std::lround(
+                static_cast<float>(ui::kOverlayMinimumHeight) * impl_->content_scale)),
+            static_cast<int>(impl_->dpi),
+            96);
+        const int maximum_width = MulDiv(
+            ui::kOverlayMaximumWidth, static_cast<int>(impl_->dpi), 96);
+        const int maximum_height = MulDiv(
+            ui::kOverlayMaximumHeight, static_cast<int>(impl_->dpi), 96);
+        const int width = std::clamp(
+            static_cast<int>(std::lround(
+                static_cast<float>(rect.right - rect.left) * ratio)),
+            minimum_width,
+            maximum_width);
+        const int height = std::clamp(
+            static_cast<int>(std::lround(
+                static_cast<float>(rect.bottom - rect.top) * ratio)),
+            minimum_height,
+            maximum_height);
+        SetWindowPos(
+            impl_->hwnd,
+            HWND_TOPMOST,
+            rect.left,
+            rect.top,
+            width,
+            height,
+            SWP_NOACTIVATE);
+    }
+    InvalidateRect(impl_->hwnd, nullptr, FALSE);
+}
+
 void WinOverlay::update(const app::AppSnapshot& snapshot, std::string notice) {
     impl_->snapshot = snapshot;
     impl_->notice = std::move(notice);
@@ -491,8 +545,16 @@ void WinOverlay::show_near(const TargetContext& target) {
     const POINT placement_anchor = impl_->preferred_position.value_or(target.anchor);
     HMONITOR monitor = MonitorFromPoint(placement_anchor, MONITOR_DEFAULTTONEAREST);
     impl_->dpi = EffectiveDpiForMonitor(monitor);
-    const SIZE logical_size = impl_->preferred_size.value_or(
+    SIZE logical_size = impl_->preferred_size.value_or(
         SIZE{kDefaultLogicalWidth, kDefaultLogicalHeight});
+    logical_size.cx = std::max(
+        logical_size.cx,
+        static_cast<LONG>(std::lround(
+            static_cast<float>(ui::kOverlayMinimumWidth) * impl_->content_scale)));
+    logical_size.cy = std::max(
+        logical_size.cy,
+        static_cast<LONG>(std::lround(
+            static_cast<float>(ui::kOverlayMinimumHeight) * impl_->content_scale)));
     int width = MulDiv(logical_size.cx, static_cast<int>(impl_->dpi), 96);
     int height = MulDiv(logical_size.cy, static_cast<int>(impl_->dpi), 96);
     const int gap = MulDiv(target.caret_anchor ? 12 : 20, static_cast<int>(impl_->dpi), 96);

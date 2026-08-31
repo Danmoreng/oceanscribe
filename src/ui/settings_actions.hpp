@@ -15,6 +15,7 @@ struct SettingsActionResult {
     bool persist = false;
     bool appearance_changed = false;
     bool theme_changed = false;
+    bool overlay_scale_changed = false;
 };
 
 [[nodiscard]] SettingsViewModel BuildSettingsViewModel(

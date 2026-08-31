@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <iostream>
 #include <string>
 #include <utility>
@@ -156,6 +157,45 @@ void PersistOverlayGeometry(WindowState& state) {
     PersistSettings(state);
 }
 
+int MinimumOverlayWidth(float scale) {
+    return static_cast<int>(std::lround(
+        static_cast<float>(kOverlayMinimumWidth) * scale));
+}
+
+int MinimumOverlayHeight(float scale) {
+    return static_cast<int>(std::lround(
+        static_cast<float>(kOverlayMinimumHeight) * scale));
+}
+
+void ResizeOverlayForScaleChange(WindowState& state, int previous_percent) {
+    const float old_scale = app::IsSupportedOverlayScalePercent(previous_percent)
+        ? static_cast<float>(previous_percent) / 100.0F
+        : 1.0F;
+    const float new_scale = app::OverlayScaleFactor(*state.settings);
+    const int minimum_width = MinimumOverlayWidth(new_scale);
+    const int minimum_height = MinimumOverlayHeight(new_scale);
+    glfwSetWindowSizeLimits(
+        state.window,
+        minimum_width,
+        minimum_height,
+        kOverlayMaximumWidth,
+        kOverlayMaximumHeight);
+
+    int width = 0;
+    int height = 0;
+    glfwGetWindowSize(state.window, &width, &height);
+    width = std::clamp(
+        static_cast<int>(std::lround(static_cast<float>(width) * new_scale / old_scale)),
+        minimum_width,
+        kOverlayMaximumWidth);
+    height = std::clamp(
+        static_cast<int>(std::lround(static_cast<float>(height) * new_scale / old_scale)),
+        minimum_height,
+        kOverlayMaximumHeight);
+    glfwSetWindowSize(state.window, width, height);
+    state.settings->overlay_size = app::ScreenSize{width, height};
+}
+
 void SelectLanguage(WindowState& state, std::string language) {
     state.controller->set_language(std::move(language));
     state.settings->language = state.controller->snapshot().language;
@@ -165,7 +205,11 @@ void SelectLanguage(WindowState& state, std::string language) {
 void ShowSettings(WindowState& state) {
     if (!state.settings_window) return;
     SetOverlayLanguageMenuOpen(
-        state.overlay_view, false, state.snapshot, kDefaultHeight, 1.0F);
+        state.overlay_view,
+        false,
+        state.snapshot,
+        kDefaultHeight,
+        app::OverlayScaleFactor(*state.settings));
     SetWindowAbove(state.window, true);
     glfwShowWindow(state.settings_window);
     SetWindowAbove(state.settings_window, true);
@@ -185,23 +229,30 @@ void ApplySettingsAction(WindowState& state, SettingsAction action) {
         HideSettings(state);
         return;
     }
+    const int previous_scale_percent = state.settings->overlay_scale_percent;
     const SettingsActionResult result = ui::ApplySettingsAction(
         action,
         *state.controller,
         *state.settings,
         state.pending_devices);
+    if (result.overlay_scale_changed) {
+        ResizeOverlayForScaleChange(state, previous_scale_percent);
+    }
     if (result.persist) PersistSettings(state);
 }
 
 void ShowNearTarget(WindowState& state) {
+    const float scale = app::OverlayScaleFactor(*state.settings);
+    const int minimum_width = MinimumOverlayWidth(scale);
+    const int minimum_height = MinimumOverlayHeight(scale);
     int width = state.settings->overlay_size
         ? state.settings->overlay_size->width
         : kDefaultWidth;
     int height = state.settings->overlay_size
         ? state.settings->overlay_size->height
         : kDefaultHeight;
-    width = std::clamp(width, kOverlayMinimumWidth, kOverlayMaximumWidth);
-    height = std::clamp(height, kOverlayMinimumHeight, kOverlayMaximumHeight);
+    width = std::clamp(width, minimum_width, kOverlayMaximumWidth);
+    height = std::clamp(height, minimum_height, kOverlayMaximumHeight);
     int x = state.settings->overlay_position
         ? state.settings->overlay_position->x
         : state.target.anchor_x - width / 2;
@@ -236,8 +287,8 @@ void ShowNearTarget(WindowState& state) {
     int mw = width;
     int mh = height;
     if (chosen) glfwGetMonitorWorkarea(chosen, &mx, &my, &mw, &mh);
-    width = std::min(width, std::max(kOverlayMinimumWidth, mw - 16));
-    height = std::min(height, std::max(kOverlayMinimumHeight, mh - 16));
+    width = std::min(width, std::max(minimum_width, mw - 16));
+    height = std::min(height, std::max(minimum_height, mh - 16));
     if (!state.settings->overlay_position && y < my + 8) {
         y = state.target.anchor_y + 20;
     }
@@ -251,7 +302,11 @@ void ShowNearTarget(WindowState& state) {
 
 void HideOverlay(WindowState& state) {
     SetOverlayLanguageMenuOpen(
-        state.overlay_view, false, state.snapshot, kDefaultHeight, 1.0F);
+        state.overlay_view,
+        false,
+        state.snapshot,
+        kDefaultHeight,
+        app::OverlayScaleFactor(*state.settings));
     state.dragging = false;
     state.resize_edges = ResizeNone;
     glfwHideWindow(state.window);
@@ -316,7 +371,7 @@ void RenderOverlay(WindowState& state) {
         state.settings_model.notice,
         width,
         height,
-        1.0F,
+        app::OverlayScaleFactor(*state.settings),
     };
     if (state.snapshot.mode == app::DictationMode::Recording ||
         state.snapshot.rewrite_in_progress) {
@@ -332,6 +387,7 @@ void RenderOverlay(WindowState& state) {
     }
 
     state.renderer.new_frame();
+    ImGui::GetStyle().FontScaleDpi = model.scale;
     const OverlayViewResult result = RenderImGuiOverlayView(model, state.overlay_view);
     ImGui::Render();
     std::string error;
@@ -345,15 +401,16 @@ void RenderOverlay(WindowState& state) {
     else if (result.cancel) CancelDictation(state);
 }
 
-unsigned int ResizeEdgesAt(GLFWwindow* window, double x, double y) {
+unsigned int ResizeEdgesAt(GLFWwindow* window, double x, double y, float scale) {
     int width = 0;
     int height = 0;
     glfwGetWindowSize(window, &width, &height);
     unsigned int edges = ResizeNone;
-    if (x < kOverlayResizeHitZone) edges |= ResizeLeft;
-    if (x >= static_cast<double>(width) - kOverlayResizeHitZone) edges |= ResizeRight;
-    if (y < kOverlayResizeHitZone) edges |= ResizeTop;
-    if (y >= static_cast<double>(height) - kOverlayResizeHitZone) edges |= ResizeBottom;
+    const double hit_zone = static_cast<double>(kOverlayResizeHitZone * scale);
+    if (x < hit_zone) edges |= ResizeLeft;
+    if (x >= static_cast<double>(width) - hit_zone) edges |= ResizeRight;
+    if (y < hit_zone) edges |= ResizeTop;
+    if (y >= static_cast<double>(height) - hit_zone) edges |= ResizeBottom;
     return edges;
 }
 
@@ -367,6 +424,7 @@ void MouseButtonCallback(GLFWwindow* window, int button, int action, int modifie
     glfwGetCursorPos(window, &x, &y);
 
     if (action == GLFW_PRESS) {
+        const float scale = app::OverlayScaleFactor(*state->settings);
         const float cursor_x = static_cast<float>(x);
         const float cursor_y = static_cast<float>(y);
         if (state->overlay_view.language_menu_open &&
@@ -374,16 +432,16 @@ void MouseButtonCallback(GLFWwindow* window, int button, int action, int modifie
             !state->overlay_view.language_button.contains(cursor_x, cursor_y) &&
             !state->overlay_view.settings_button.contains(cursor_x, cursor_y)) {
             SetOverlayLanguageMenuOpen(
-                state->overlay_view, false, state->snapshot, kDefaultHeight, 1.0F);
+                state->overlay_view, false, state->snapshot, kDefaultHeight, scale);
             state->dragging = false;
             state->resize_edges = ResizeNone;
             return;
         }
-        state->resize_edges = ResizeEdgesAt(window, x, y);
+        state->resize_edges = ResizeEdgesAt(window, x, y, scale);
         const bool over_button = state->overlay_view.language_button.contains(
                 cursor_x, cursor_y) ||
             state->overlay_view.settings_button.contains(cursor_x, cursor_y);
-        if (state->resize_edges == ResizeNone && y < kOverlayHeaderHeight &&
+        if (state->resize_edges == ResizeNone && y < kOverlayHeaderHeight * scale &&
             !over_button && !state->overlay_view.language_menu_open) {
             state->dragging = state->desktop.pointer_position(
                 state->drag_pointer_x, state->drag_pointer_y);
@@ -423,30 +481,33 @@ void CursorPositionCallback(GLFWwindow* window, double x, double y) {
     int new_y = state->drag_window_y;
     int new_width = state->drag_window_width;
     int new_height = state->drag_window_height;
+    const float scale = app::OverlayScaleFactor(*state->settings);
+    const int minimum_width = MinimumOverlayWidth(scale);
+    const int minimum_height = MinimumOverlayHeight(scale);
     if ((state->resize_edges & ResizeLeft) != 0U) {
         const int change = std::clamp(
             dx,
             state->drag_window_width - kOverlayMaximumWidth,
-            state->drag_window_width - kOverlayMinimumWidth);
+            state->drag_window_width - minimum_width);
         new_x += change;
         new_width -= change;
     } else if ((state->resize_edges & ResizeRight) != 0U) {
         new_width = std::clamp(
             state->drag_window_width + dx,
-            kOverlayMinimumWidth,
+            minimum_width,
             kOverlayMaximumWidth);
     }
     if ((state->resize_edges & ResizeTop) != 0U) {
         const int change = std::clamp(
             dy,
             state->drag_window_height - kOverlayMaximumHeight,
-            state->drag_window_height - kOverlayMinimumHeight);
+            state->drag_window_height - minimum_height);
         new_y += change;
         new_height -= change;
     } else if ((state->resize_edges & ResizeBottom) != 0U) {
         new_height = std::clamp(
             state->drag_window_height + dy,
-            kOverlayMinimumHeight,
+            minimum_height,
             kOverlayMaximumHeight);
     }
     glfwSetWindowPos(window, new_x, new_y);
@@ -461,7 +522,10 @@ void ScrollCallback(GLFWwindow* window, double x_offset, double y_offset) {
     int height = 0;
     glfwGetWindowSize(window, &width, &height);
     ScrollOverlayLanguageMenu(
-        state->overlay_view, y_offset < 0.0 ? 1 : -1, height, 1.0F);
+        state->overlay_view,
+        y_offset < 0.0 ? 1 : -1,
+        height,
+        app::OverlayScaleFactor(*state->settings));
 }
 
 void KeyCallback(GLFWwindow* window, int key, int scancode, int action, int modifiers) {
@@ -474,14 +538,18 @@ void KeyCallback(GLFWwindow* window, int key, int scancode, int action, int modi
     glfwGetWindowSize(window, &width, &height);
     if (key == GLFW_KEY_ESCAPE) {
         SetOverlayLanguageMenuOpen(
-            state->overlay_view, false, state->snapshot, height, 1.0F);
+            state->overlay_view,
+            false,
+            state->snapshot,
+            height,
+            app::OverlayScaleFactor(*state->settings));
     } else if (key == GLFW_KEY_UP || key == GLFW_KEY_DOWN) {
         MoveOverlayLanguageHighlight(
             state->overlay_view,
             key == GLFW_KEY_UP ? -1 : 1,
             state->snapshot,
             height,
-            1.0F);
+            app::OverlayScaleFactor(*state->settings));
     } else if (key == GLFW_KEY_ENTER || key == GLFW_KEY_KP_ENTER) {
         if (const auto language = SelectOverlayHighlightedLanguage(state->overlay_view)) {
             SelectLanguage(*state, *language);
@@ -560,10 +628,13 @@ int RunDictationWindow(app::AppController& controller, app::AppSettings& setting
         glfwTerminate();
         return 1;
     }
+    const float initial_overlay_scale = app::OverlayScaleFactor(settings);
+    const int initial_minimum_width = MinimumOverlayWidth(initial_overlay_scale);
+    const int initial_minimum_height = MinimumOverlayHeight(initial_overlay_scale);
     glfwSetWindowSizeLimits(
         window,
-        kOverlayMinimumWidth,
-        kOverlayMinimumHeight,
+        initial_minimum_width,
+        initial_minimum_height,
         kOverlayMaximumWidth,
         kOverlayMaximumHeight);
     ConfigureOverlayWindow(window);
@@ -621,11 +692,11 @@ int RunDictationWindow(app::AppController& controller, app::AppSettings& setting
             window,
             std::clamp(
                 settings.overlay_size->width,
-                kOverlayMinimumWidth,
+                initial_minimum_width,
                 kOverlayMaximumWidth),
             std::clamp(
                 settings.overlay_size->height,
-                kOverlayMinimumHeight,
+                initial_minimum_height,
                 kOverlayMaximumHeight));
     }
     if (settings.overlay_position) {
@@ -673,7 +744,11 @@ int RunDictationWindow(app::AppController& controller, app::AppSettings& setting
             case linux_x11::DesktopCommand::Cancel:
                 if (state.overlay_view.language_menu_open) {
                     SetOverlayLanguageMenuOpen(
-                        state.overlay_view, false, state.snapshot, kDefaultHeight, 1.0F);
+                        state.overlay_view,
+                        false,
+                        state.snapshot,
+                        kDefaultHeight,
+                        app::OverlayScaleFactor(settings));
                 } else {
                     CancelDictation(state);
                 }
