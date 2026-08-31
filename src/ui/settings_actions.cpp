@@ -15,10 +15,11 @@ SettingsViewModel BuildSettingsViewModel(
     model.settings = settings;
     model.settings.language = snapshot.language;
     model.settings.cleanup_mode = snapshot.cleanup_mode;
-    model.settings.asr_device = snapshot.asr_use_gpu
+    model.settings.asr_device = snapshot.requested_asr_use_gpu.value_or(snapshot.asr_use_gpu)
         ? app::ComputeDevice::Gpu
         : app::ComputeDevice::Cpu;
-    model.settings.rewrite_device = snapshot.rewrite_use_gpu
+    model.settings.rewrite_device = snapshot.requested_rewrite_use_gpu.value_or(
+        snapshot.rewrite_use_gpu)
         ? app::ComputeDevice::Gpu
         : app::ComputeDevice::Cpu;
     model.asr_model_name = snapshot.asr_model_name;

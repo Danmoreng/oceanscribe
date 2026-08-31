@@ -39,9 +39,11 @@ int main(int argc, char** argv) {
     }
     if (discovery.smoke_test) {
         for (int attempt = 0; attempt < 600; ++attempt) {
+            controller.tick();
             const auto state = controller.snapshot();
-            if (state.asr_ready &&
-                (state.cleanup_mode == oceanscribe::app::CleanupMode::Off || state.rewrite_ready)) {
+            if (state.asr_worker_state == oceanscribe::app::WorkerState::Ready &&
+                (state.cleanup_mode == oceanscribe::app::CleanupMode::Off ||
+                 state.rewrite_worker_state == oceanscribe::app::WorkerState::Ready)) {
                 std::cout << "OceanScribe UI controller smoke test passed.\n";
                 return 0;
             }
@@ -51,7 +53,8 @@ int main(int argc, char** argv) {
             }
             if (state.mode == oceanscribe::app::DictationMode::Ready &&
                 state.cleanup_mode == oceanscribe::app::CleanupMode::Ai &&
-                !state.rewrite_ready && !state.error.empty()) {
+                state.rewrite_worker_state == oceanscribe::app::WorkerState::Failed &&
+                !state.error.empty()) {
                 std::cerr << state.error << '\n';
                 return 1;
             }

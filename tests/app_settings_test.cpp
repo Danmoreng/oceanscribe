@@ -89,7 +89,8 @@ int main() {
     pending.asr_device = oceanscribe::app::ComputeDevice::Gpu;
     oceanscribe::app::AppSnapshot snapshot;
     snapshot.asr_use_gpu = true;
-    snapshot.asr_ready = false;
+    snapshot.asr_worker_state = oceanscribe::app::WorkerState::Starting;
+    snapshot.requested_asr_use_gpu = true;
     snapshot.mode = oceanscribe::app::DictationMode::Starting;
     std::string notice;
     assert(!oceanscribe::app::ReconcilePendingDeviceSettings(
@@ -97,16 +98,21 @@ int main() {
     assert(reconciled.asr_device == oceanscribe::app::ComputeDevice::Cpu);
     assert(pending.asr_device.has_value());
 
-    snapshot.mode = oceanscribe::app::DictationMode::Error;
+    snapshot.requested_asr_use_gpu.reset();
+    snapshot.asr_worker_state = oceanscribe::app::WorkerState::Failed;
+    snapshot.asr_use_gpu = false;
+    snapshot.device_change_error = "simulated rollback";
     assert(!oceanscribe::app::ReconcilePendingDeviceSettings(
         snapshot, pending, reconciled, notice));
     assert(reconciled.asr_device == oceanscribe::app::ComputeDevice::Cpu);
     assert(!pending.asr_device.has_value());
-    assert(!notice.empty());
+    assert(notice == "simulated rollback");
 
     pending.asr_device = oceanscribe::app::ComputeDevice::Gpu;
     snapshot.mode = oceanscribe::app::DictationMode::Ready;
-    snapshot.asr_ready = true;
+    snapshot.asr_worker_state = oceanscribe::app::WorkerState::Ready;
+    snapshot.asr_use_gpu = true;
+    snapshot.device_change_error.clear();
     assert(oceanscribe::app::ReconcilePendingDeviceSettings(
         snapshot, pending, reconciled, notice));
     assert(reconciled.asr_device == oceanscribe::app::ComputeDevice::Gpu);

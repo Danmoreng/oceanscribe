@@ -506,11 +506,13 @@ private:
         pipeline_debug_window_.update(snapshot.pipeline_debug);
 
         const bool smoke_ready = snapshot.mode == app::DictationMode::Ready &&
-            (snapshot.cleanup_mode == app::CleanupMode::Off || snapshot.rewrite_ready);
+            (snapshot.cleanup_mode == app::CleanupMode::Off ||
+             snapshot.rewrite_worker_state == app::WorkerState::Ready);
         const bool smoke_failed = snapshot.mode == app::DictationMode::Error ||
             (snapshot.mode == app::DictationMode::Ready &&
              snapshot.cleanup_mode == app::CleanupMode::Ai &&
-             !snapshot.rewrite_ready && !snapshot.error.empty());
+             snapshot.rewrite_worker_state == app::WorkerState::Failed &&
+             !snapshot.error.empty());
         if (smoke_test_ && (smoke_ready || smoke_failed)) {
             exit_code_ = smoke_ready ? 0 : 1;
             DestroyWindow(control_window_);

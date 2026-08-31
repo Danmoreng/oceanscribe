@@ -1,5 +1,6 @@
 #include "app/app_controller.hpp"
 #include "app/language_catalog.hpp"
+#include "oceanscribe/protocol/jsonl_protocol.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -10,8 +11,6 @@
 namespace oceanscribe::app {
 
 namespace {
-
-constexpr auto kFinalCleanupTimeout = std::chrono::seconds(35);
 
 std::size_t ApproximateWordCount(std::string_view text) {
     std::size_t count = 0;
@@ -43,10 +42,10 @@ std::string AppendTranscript(std::string prefix, std::string_view suffix) {
 AppController::~AppController() {
     std::string ignored;
     if (asr_.running()) {
-        asr_.send({{"v", 1}, {"type", "shutdown"}, {"id", "ui-shutdown-asr"}}, ignored);
+        asr_.send({{"v", protocol::kVersion}, {"type", "shutdown"}, {"id", "ui-shutdown-asr"}}, ignored);
     }
     if (rewrite_.running()) {
-        rewrite_.send({{"v", 1}, {"type", "shutdown"}, {"id", "ui-shutdown-rewrite"}}, ignored);
+        rewrite_.send({{"v", protocol::kVersion}, {"type", "shutdown"}, {"id", "ui-shutdown-rewrite"}}, ignored);
     }
     asr_.stop();
     rewrite_.stop();
@@ -65,7 +64,18 @@ bool AppController::start(const AppConfig& config) {
         state_.cleanup_mode = config.cleanup_mode;
         state_.asr_use_gpu = config.asr_use_gpu;
         state_.rewrite_use_gpu = config.rewrite_use_gpu;
-        rewrite_unavailable_ = false;
+        state_.asr_worker_state = WorkerState::Starting;
+        state_.rewrite_worker_state = config.cleanup_mode == CleanupMode::Ai
+            ? WorkerState::Starting : WorkerState::Stopped;
+        const auto now = std::chrono::steady_clock::now();
+        asr_ready_deadline_ = now + config_.worker_ready_timeout;
+        rewrite_ready_deadline_ = config.cleanup_mode == CleanupMode::Ai
+            ? std::optional(now + config_.worker_ready_timeout) : std::nullopt;
+        final_cleanup_deadline_.reset();
+        asr_device_change_.reset();
+        rewrite_device_change_.reset();
+        asr_rollback_queued_ = false;
+        rewrite_rollback_queued_ = false;
         language_restart_pending_ = false;
         active_rewrite_.reset();
         session_id_.clear();
@@ -77,21 +87,20 @@ bool AppController::start(const AppConfig& config) {
     std::string error;
     if (!start_asr_worker(config, error)) {
         std::lock_guard lock(mutex_);
-        set_error_locked(std::move(error));
+        handle_asr_start_failure_locked(std::move(error));
         return false;
     }
     if (config.cleanup_mode == CleanupMode::Ai && !start_rewrite_worker(config, error)) {
         std::lock_guard lock(mutex_);
-        rewrite_unavailable_ = true;
-        state_.rewrite_ready = false;
-        state_.error = std::move(error);
+        handle_rewrite_start_failure_locked(std::move(error));
     }
     return true;
 }
 
 bool AppController::start_asr_worker(const AppConfig& config, std::string& error) {
     std::vector<std::string> arguments = {
-        "--stdio", "--model", config.asr_model.string(), "--protocol-version", "1"};
+        "--stdio", "--model", config.asr_model.string(), "--protocol-version",
+        std::to_string(protocol::kVersion)};
     if (config.asr_use_gpu) arguments.push_back("--gpu");
     return asr_.start(
         config.asr_worker.string(), arguments,
@@ -100,7 +109,8 @@ bool AppController::start_asr_worker(const AppConfig& config, std::string& error
 
 bool AppController::start_rewrite_worker(const AppConfig& config, std::string& error) {
     std::vector<std::string> arguments = {
-        "--stdio", "--model", config.rewrite_model.string(), "--protocol-version", "1",
+        "--stdio", "--model", config.rewrite_model.string(), "--protocol-version",
+        std::to_string(protocol::kVersion),
         "--context-size", "4096"};
     if (config.rewrite_use_gpu) {
         arguments.insert(arguments.end(), {"--gpu-layers", "99"});
@@ -130,7 +140,7 @@ void AppController::toggle_recording() {
     state_.audio_bands.fill(0.0F);
     state_.status = "Finalizing speech recognition...";
     if (!asr_.send({
-            {"v", 1}, {"type", "stop"}, {"id", next_id_locked("stop")},
+            {"v", protocol::kVersion}, {"type", "stop"}, {"id", next_id_locked("stop")},
             {"sessionId", session_id_}}, error)) {
         set_error_locked(std::move(error));
     }
@@ -148,6 +158,7 @@ bool AppController::start_recording_locked(bool clear_transcript) {
         dictation_id_ = next_id_locked("dictation");
         language_restart_pending_ = false;
         clear_active_rewrite_locked();
+        final_cleanup_deadline_.reset();
     }
     current_asr_hypothesis_.clear();
     session_id_ = next_id_locked("session");
@@ -161,7 +172,7 @@ bool AppController::start_recording_locked(bool clear_transcript) {
 
     std::string error;
     if (!asr_.send({
-            {"v", 1}, {"type", "start"}, {"id", next_id_locked("start")},
+            {"v", protocol::kVersion}, {"type", "start"}, {"id", next_id_locked("start")},
             {"sessionId", session_id_}, {"language", state_.language}}, error)) {
         language_restart_pending_ = false;
         set_error_locked(std::move(error));
@@ -184,7 +195,7 @@ bool AppController::stop_for_language_change_locked() {
     state_.status = "Switching speech recognition language...";
     std::string error;
     if (!asr_.send({
-            {"v", 1}, {"type", "stop"}, {"id", next_id_locked("language-stop")},
+            {"v", protocol::kVersion}, {"type", "stop"}, {"id", next_id_locked("language-stop")},
             {"sessionId", session_id_}}, error)) {
         language_restart_pending_ = false;
         set_error_locked(std::move(error));
@@ -200,6 +211,7 @@ void AppController::cancel_recording() {
         finished_asr_text_.clear();
         current_asr_hypothesis_.clear();
         clear_active_rewrite_locked();
+        final_cleanup_deadline_.reset();
         state_.mode = DictationMode::Ready;
         state_.status = "Cleanup result discarded - ready for another dictation";
         state_.live_text.clear();
@@ -219,7 +231,7 @@ void AppController::cancel_recording() {
     state_.status = "Cancelling dictation...";
     std::string error;
     if (!asr_.send({
-            {"v", 1}, {"type", "cancel"}, {"id", next_id_locked("cancel")},
+            {"v", protocol::kVersion}, {"type", "cancel"}, {"id", next_id_locked("cancel")},
             {"sessionId", session_id_}}, error)) {
         set_error_locked(std::move(error));
     }
@@ -243,43 +255,49 @@ void AppController::set_language(std::string language) {
 bool AppController::set_cleanup_mode(CleanupMode mode) {
     AppConfig config;
     bool stop_worker = false;
+    bool start_worker = false;
     {
         std::lock_guard lock(mutex_);
         if (!CanSetCleanupMode(state_)) return false;
-        if (state_.cleanup_mode == mode) return true;
+        if (state_.cleanup_mode == mode &&
+            (mode == CleanupMode::Off ||
+             state_.rewrite_worker_state == WorkerState::Starting ||
+             state_.rewrite_worker_state == WorkerState::Ready)) return true;
         config_.cleanup_mode = mode;
         config = config_;
         state_.cleanup_mode = mode;
         state_.error.clear();
         clear_active_rewrite_locked();
+        final_cleanup_deadline_.reset();
         if (mode == CleanupMode::Off) {
-            state_.rewrite_ready = false;
-            rewrite_unavailable_ = false;
+            state_.rewrite_worker_state = WorkerState::Stopped;
+            state_.requested_rewrite_use_gpu.reset();
+            rewrite_ready_deadline_.reset();
+            rewrite_device_change_.reset();
+            rewrite_rollback_queued_ = false;
             state_.status = "AI cleanup disabled - ready for raw dictation";
             stop_worker = true;
         } else {
-            rewrite_unavailable_ = false;
+            state_.rewrite_worker_state = WorkerState::Starting;
+            rewrite_ready_deadline_ = std::chrono::steady_clock::now() +
+                config_.worker_ready_timeout;
             state_.status = "Starting AI cleanup model...";
+            start_worker = true;
         }
     }
 
     if (stop_worker) {
         std::string ignored;
-        rewrite_.send({{"v", 1}, {"type", "shutdown"}, {"id", "disable-rewrite"}}, ignored);
+        rewrite_.send({{"v", protocol::kVersion}, {"type", "shutdown"}, {"id", "disable-rewrite"}}, ignored);
         rewrite_.stop();
         return true;
     }
-    if (mode == CleanupMode::Ai && !rewrite_.running()) {
-        // Reap a previously failed lazy worker before reusing WorkerProcess.
-        // Its reader thread remains joinable after an unexpected process exit.
+    if (start_worker) {
         rewrite_.stop();
         std::string error;
         if (!start_rewrite_worker(config, error)) {
             std::lock_guard lock(mutex_);
-            rewrite_unavailable_ = true;
-            state_.rewrite_ready = false;
-            state_.error = std::move(error);
-            state_.status = "AI cleanup unavailable - raw dictation remains ready";
+            handle_rewrite_start_failure_locked(std::move(error));
         }
     }
     return true;
@@ -290,27 +308,34 @@ bool AppController::set_asr_device(bool use_gpu) {
     {
         std::lock_guard lock(mutex_);
         if (!CanSetComputeDevice(state_)) return false;
-        if (config_.asr_use_gpu == use_gpu) return true;
-        config_.asr_use_gpu = use_gpu;
+        if (asr_device_change_) return asr_device_change_->requested_use_gpu == use_gpu;
+        if (config_.asr_use_gpu == use_gpu &&
+            state_.asr_worker_state == WorkerState::Ready) return true;
         config = config_;
-        state_.asr_use_gpu = use_gpu;
-        state_.asr_ready = false;
+        config.asr_use_gpu = use_gpu;
+        if (config_.asr_use_gpu != use_gpu) {
+            asr_device_change_ = DeviceChange{use_gpu, config_.asr_use_gpu};
+            state_.requested_asr_use_gpu = use_gpu;
+        }
+        state_.asr_worker_state = WorkerState::Starting;
+        asr_ready_deadline_ = std::chrono::steady_clock::now() +
+            config_.worker_ready_timeout;
         state_.mode = DictationMode::Starting;
         state_.error.clear();
+        state_.device_change_error.clear();
         state_.status = use_gpu
             ? "Restarting speech recognition on GPU..."
             : "Restarting speech recognition on CPU...";
     }
     std::string ignored;
     if (asr_.running()) {
-        asr_.send({{"v", 1}, {"type", "shutdown"}, {"id", "ui-restart-asr"}}, ignored);
+        asr_.send({{"v", protocol::kVersion}, {"type", "shutdown"}, {"id", "ui-restart-asr"}}, ignored);
     }
     asr_.stop();
     std::string error;
     if (!start_asr_worker(config, error)) {
         std::lock_guard lock(mutex_);
-        set_error_locked(std::move(error));
-        return false;
+        handle_asr_start_failure_locked(std::move(error));
     }
     return true;
 }
@@ -321,48 +346,124 @@ bool AppController::set_rewrite_device(bool use_gpu) {
     {
         std::lock_guard lock(mutex_);
         if (!CanSetComputeDevice(state_)) return false;
-        if (config_.rewrite_use_gpu == use_gpu) return true;
-        config_.rewrite_use_gpu = use_gpu;
-        config = config_;
-        state_.rewrite_use_gpu = use_gpu;
+        if (rewrite_device_change_) return rewrite_device_change_->requested_use_gpu == use_gpu;
+        if (config_.rewrite_use_gpu == use_gpu &&
+            (state_.cleanup_mode == CleanupMode::Off ||
+             state_.rewrite_worker_state == WorkerState::Ready)) return true;
         restart = state_.cleanup_mode == CleanupMode::Ai;
-        if (!restart) return true;
-        state_.rewrite_ready = false;
-        rewrite_unavailable_ = false;
+        if (!restart) {
+            config_.rewrite_use_gpu = use_gpu;
+            state_.rewrite_use_gpu = use_gpu;
+            state_.device_change_error.clear();
+            return true;
+        }
+        config = config_;
+        config.rewrite_use_gpu = use_gpu;
+        if (config_.rewrite_use_gpu != use_gpu) {
+            rewrite_device_change_ = DeviceChange{use_gpu, config_.rewrite_use_gpu};
+            state_.requested_rewrite_use_gpu = use_gpu;
+        }
+        state_.rewrite_worker_state = WorkerState::Starting;
+        rewrite_ready_deadline_ = std::chrono::steady_clock::now() +
+            config_.worker_ready_timeout;
         clear_active_rewrite_locked();
+        final_cleanup_deadline_.reset();
+        state_.error.clear();
+        state_.device_change_error.clear();
         state_.status = use_gpu
             ? "Restarting AI cleanup on GPU..."
             : "Restarting AI cleanup on CPU...";
     }
     std::string ignored;
     if (rewrite_.running()) {
-        rewrite_.send({{"v", 1}, {"type", "shutdown"}, {"id", "ui-restart-rewrite"}}, ignored);
+        rewrite_.send({{"v", protocol::kVersion}, {"type", "shutdown"}, {"id", "ui-restart-rewrite"}}, ignored);
     }
     rewrite_.stop();
     std::string error;
     if (!start_rewrite_worker(config, error)) {
         std::lock_guard lock(mutex_);
-        rewrite_unavailable_ = true;
-        state_.error = std::move(error);
-        state_.status = "AI cleanup unavailable - raw dictation remains ready";
+        handle_rewrite_start_failure_locked(std::move(error));
     }
     return true;
 }
 
 void AppController::tick() {
-    std::lock_guard lock(mutex_);
-    const auto now = std::chrono::steady_clock::now();
-    if (active_rewrite_ && now - active_rewrite_->started >= kFinalCleanupTimeout) {
-        const std::string timed_out_id = active_rewrite_->id;
-        state_.pipeline_debug.rewrite_response_request_id = timed_out_id;
-        state_.pipeline_debug.rewrite_response_json.clear();
-        state_.pipeline_debug.rewrite_request_status = "Timed out";
-        clear_active_rewrite_locked();
-        state_.pipeline_debug.rewrite_decision =
-            "Preserved raw: final cleanup timed out without changing the dictation.";
-        complete_with_raw_fallback_locked(
-            "Cleanup timed out - review the raw transcript and press Enter to insert",
-            "AI cleanup timed out; the complete raw transcript was preserved.");
+    bool stop_asr = false;
+    bool stop_rewrite = false;
+    bool restart_asr = false;
+    bool restart_rewrite = false;
+    AppConfig asr_config;
+    AppConfig rewrite_config;
+    {
+        std::lock_guard lock(mutex_);
+        const auto now = std::chrono::steady_clock::now();
+        if (state_.asr_worker_state == WorkerState::Starting &&
+            asr_ready_deadline_ && now >= *asr_ready_deadline_) {
+            handle_asr_start_failure_locked("Speech recognition worker startup timed out.");
+            stop_asr = true;
+        }
+        if (state_.rewrite_worker_state == WorkerState::Starting &&
+            rewrite_ready_deadline_ && now >= *rewrite_ready_deadline_) {
+            handle_rewrite_start_failure_locked("AI cleanup worker startup timed out.");
+            stop_rewrite = true;
+        }
+        if (state_.mode == DictationMode::Finalizing && final_cleanup_deadline_ &&
+            now >= *final_cleanup_deadline_) {
+            const std::string timed_out_id = active_rewrite_
+                ? active_rewrite_->id : state_.pipeline_debug.rewrite_request_id;
+            state_.pipeline_debug.rewrite_response_request_id = timed_out_id;
+            state_.pipeline_debug.rewrite_response_json.clear();
+            state_.pipeline_debug.rewrite_request_status = "Timed out";
+            clear_active_rewrite_locked();
+            final_cleanup_deadline_.reset();
+            state_.rewrite_worker_state = WorkerState::Failed;
+            rewrite_ready_deadline_.reset();
+            state_.pipeline_debug.rewrite_decision =
+                "Preserved raw: final cleanup timed out without changing the dictation.";
+            complete_with_raw_fallback_locked(
+                "Cleanup timed out - review the raw transcript and press Enter to insert",
+                "AI cleanup timed out; the complete raw transcript was preserved.");
+            stop_rewrite = true;
+        }
+
+        if (state_.asr_worker_state == WorkerState::Failed) stop_asr = true;
+        if (state_.rewrite_worker_state == WorkerState::Failed) stop_rewrite = true;
+
+        if (asr_rollback_queued_ && asr_device_change_) {
+            asr_rollback_queued_ = false;
+            restart_asr = true;
+            stop_asr = true;
+            asr_config = config_;
+            asr_config.asr_use_gpu = asr_device_change_->previous_use_gpu;
+            state_.asr_worker_state = WorkerState::Starting;
+            asr_ready_deadline_ = now + config_.worker_ready_timeout;
+        }
+        if (rewrite_rollback_queued_ && rewrite_device_change_) {
+            rewrite_rollback_queued_ = false;
+            restart_rewrite = true;
+            stop_rewrite = true;
+            rewrite_config = config_;
+            rewrite_config.rewrite_use_gpu = rewrite_device_change_->previous_use_gpu;
+            state_.rewrite_worker_state = WorkerState::Starting;
+            rewrite_ready_deadline_ = now + config_.worker_ready_timeout;
+        }
+    }
+
+    if (stop_asr) asr_.stop();
+    if (stop_rewrite) rewrite_.stop();
+    if (restart_asr) {
+        std::string error;
+        if (!start_asr_worker(asr_config, error)) {
+            std::lock_guard lock(mutex_);
+            handle_asr_start_failure_locked(std::move(error));
+        }
+    }
+    if (restart_rewrite) {
+        std::string error;
+        if (!start_rewrite_worker(rewrite_config, error)) {
+            std::lock_guard lock(mutex_);
+            handle_rewrite_start_failure_locked(std::move(error));
+        }
     }
 }
 
@@ -377,15 +478,41 @@ void AppController::handle_asr_message(const nlohmann::json& message) {
     if (type == "loading_model") {
         state_.status = "Loading speech recognition model...";
     } else if (type == "ready") {
-        state_.asr_ready = true;
+        if (state_.asr_worker_state != WorkerState::Starting) return;
+        state_.asr_worker_state = WorkerState::Ready;
+        asr_ready_deadline_.reset();
+        std::string rollback_notice;
+        if (asr_device_change_) {
+            if (asr_device_change_->rolling_back) {
+                rollback_notice = asr_device_change_->failure +
+                    " The previous speech recognition device was restored.";
+                state_.device_change_error = rollback_notice;
+                state_.error = rollback_notice;
+            } else {
+                config_.asr_use_gpu = asr_device_change_->requested_use_gpu;
+                state_.asr_use_gpu = config_.asr_use_gpu;
+                state_.device_change_error.clear();
+                state_.error.clear();
+            }
+            state_.requested_asr_use_gpu.reset();
+            asr_device_change_.reset();
+        }
         update_ready_state_locked();
+        if (!rollback_notice.empty()) {
+            state_.status = "Speech recognition device restored - ready for dictation";
+        }
     } else if (type == "recording_started") {
         if (message.value("sessionId", "") != session_id_) return;
         state_.mode = DictationMode::Recording;
-        state_.status = state_.cleanup_mode == CleanupMode::Ai
-            ? (state_.rewrite_ready ? "Listening - cleanup will run after dictation"
-                                    : "Listening - cleanup model is still loading")
-            : "Listening - raw transcription";
+        if (state_.cleanup_mode != CleanupMode::Ai) {
+            state_.status = "Listening - raw transcription";
+        } else if (state_.rewrite_worker_state == WorkerState::Ready) {
+            state_.status = "Listening - cleanup will run after dictation";
+        } else if (state_.rewrite_worker_state == WorkerState::Starting) {
+            state_.status = "Listening - cleanup model is still loading";
+        } else {
+            state_.status = "Listening - cleanup unavailable; raw transcript will be preserved";
+        }
         if (language_restart_pending_) stop_for_language_change_locked();
     } else if (type == "audio_level") {
         if (state_.mode == DictationMode::Recording &&
@@ -431,6 +558,7 @@ void AppController::handle_asr_message(const nlohmann::json& message) {
         }
         if (state_.raw_final_text.empty()) {
             clear_active_rewrite_locked();
+            final_cleanup_deadline_.reset();
             state_.mode = DictationMode::Complete;
             state_.status = "No speech recognized - press Enter to try again";
         } else {
@@ -440,6 +568,7 @@ void AppController::handle_asr_message(const nlohmann::json& message) {
         finished_asr_text_.clear();
         current_asr_hypothesis_.clear();
         clear_active_rewrite_locked();
+        final_cleanup_deadline_.reset();
         state_.mode = DictationMode::Ready;
         state_.audio_rms = 0.0F;
         state_.audio_peak = 0.0F;
@@ -456,6 +585,10 @@ void AppController::handle_asr_message(const nlohmann::json& message) {
         state_.status = message.value("message", "Audio processing warning");
     } else if (type == "error") {
         const std::string text = message.value("message", "Speech worker error");
+        if (state_.asr_worker_state == WorkerState::Starting) {
+            handle_asr_start_failure_locked(text);
+            return;
+        }
         if (message.value("recoverable", false) &&
             message.value("code", "") == "MICROPHONE_UNAVAILABLE") {
             state_.mode = DictationMode::Ready;
@@ -466,6 +599,8 @@ void AppController::handle_asr_message(const nlohmann::json& message) {
             state_.error = text;
             session_id_.clear();
         } else {
+            state_.asr_worker_state = WorkerState::Failed;
+            asr_ready_deadline_.reset();
             set_error_locked(text);
         }
     }
@@ -476,16 +611,36 @@ void AppController::handle_rewrite_message(const nlohmann::json& message) {
     if (state_.cleanup_mode != CleanupMode::Ai) return;
     const std::string type = message.value("type", "");
     if (type == "ready") {
-        rewrite_unavailable_ = false;
-        state_.rewrite_ready = true;
-        state_.error.clear();
+        if (state_.rewrite_worker_state != WorkerState::Starting) return;
+        state_.rewrite_worker_state = WorkerState::Ready;
+        rewrite_ready_deadline_.reset();
+        std::string rollback_notice;
+        if (rewrite_device_change_) {
+            if (rewrite_device_change_->rolling_back) {
+                rollback_notice = rewrite_device_change_->failure +
+                    " The previous AI cleanup device was restored.";
+                state_.device_change_error = rollback_notice;
+                state_.error = rollback_notice;
+            } else {
+                config_.rewrite_use_gpu = rewrite_device_change_->requested_use_gpu;
+                state_.rewrite_use_gpu = config_.rewrite_use_gpu;
+                state_.device_change_error.clear();
+                state_.error.clear();
+            }
+            state_.requested_rewrite_use_gpu.reset();
+            rewrite_device_change_.reset();
+        } else {
+            state_.error.clear();
+        }
         if (state_.mode == DictationMode::Recording) {
             state_.status = "Listening - cleanup will run after dictation";
         } else if (state_.mode == DictationMode::Finalizing &&
                    !state_.raw_final_text.empty() && !active_rewrite_) {
             dispatch_final_cleanup_locked();
         } else if (state_.mode == DictationMode::Ready) {
-            state_.status = "Ready - AI cleanup loaded";
+            state_.status = rollback_notice.empty()
+                ? "Ready - AI cleanup loaded"
+                : "AI cleanup device restored - ready";
         }
     } else if (type == "rewrite_completed") {
         if (!active_rewrite_ || message.value("requestId", "") != active_rewrite_->id) return;
@@ -493,6 +648,7 @@ void AppController::handle_rewrite_message(const nlohmann::json& message) {
         state_.pipeline_debug.rewrite_response_request_id = completed_id;
         state_.pipeline_debug.rewrite_response_json = message.dump(2);
         clear_active_rewrite_locked();
+        final_cleanup_deadline_.reset();
         const std::string cleaned = message.value("text", "");
         if (cleaned.empty()) {
             state_.pipeline_debug.rewrite_decision =
@@ -508,6 +664,7 @@ void AppController::handle_rewrite_message(const nlohmann::json& message) {
         state_.pipeline_debug.rewrite_decision =
             "Accepted: the complete final transcript was replaced by the cleanup result.";
         state_.error.clear();
+        final_cleanup_deadline_.reset();
         state_.insertion_confirmation_required = true;
         state_.mode = DictationMode::Complete;
         state_.status = "Cleanup complete - review the text and press Enter to insert";
@@ -524,8 +681,13 @@ void AppController::handle_rewrite_message(const nlohmann::json& message) {
         state_.pipeline_debug.rewrite_decision =
             "Preserved raw: final cleanup failed without changing the dictation.";
         if (fatal) {
-            rewrite_unavailable_ = true;
-            state_.rewrite_ready = false;
+            if (state_.rewrite_worker_state == WorkerState::Starting) {
+                handle_rewrite_start_failure_locked(
+                    message.value("message", "Rewrite worker failed during startup"));
+                return;
+            }
+            state_.rewrite_worker_state = WorkerState::Failed;
+            rewrite_ready_deadline_.reset();
         }
         const std::string error = message.value("message", "Rewrite worker error");
         state_.error = error;
@@ -539,14 +701,89 @@ void AppController::handle_rewrite_message(const nlohmann::json& message) {
 }
 
 void AppController::update_ready_state_locked() {
-    if (state_.asr_ready && state_.mode == DictationMode::Starting) {
+    if (state_.asr_worker_state == WorkerState::Ready &&
+        state_.mode == DictationMode::Starting) {
         state_.mode = DictationMode::Ready;
-        state_.status = state_.cleanup_mode == CleanupMode::Ai
-            ? (state_.rewrite_ready ? "Ready - AI cleanup loaded"
-                                    : "Ready - AI cleanup is loading; raw dictation is available")
-            : "Ready - raw dictation; AI cleanup is off";
-    } else if (!state_.asr_ready) {
+        if (state_.cleanup_mode != CleanupMode::Ai) {
+            state_.status = "Ready - raw dictation; AI cleanup is off";
+        } else if (state_.rewrite_worker_state == WorkerState::Ready) {
+            state_.status = "Ready - AI cleanup loaded";
+        } else if (state_.rewrite_worker_state == WorkerState::Starting) {
+            state_.status = "Ready - AI cleanup is loading; raw dictation is available";
+        } else {
+            state_.status = "Ready - AI cleanup unavailable; raw dictation is available";
+        }
+    } else if (state_.asr_worker_state == WorkerState::Starting) {
         state_.status = "Loading speech recognition model...";
+    }
+}
+
+void AppController::queue_asr_rollback_locked(std::string error) {
+    if (!asr_device_change_ || asr_device_change_->rolling_back) return;
+    asr_device_change_->rolling_back = true;
+    asr_device_change_->failure = std::move(error);
+    asr_rollback_queued_ = true;
+    asr_ready_deadline_.reset();
+    state_.requested_asr_use_gpu.reset();
+    state_.device_change_error = asr_device_change_->failure;
+    state_.error = asr_device_change_->failure;
+    state_.status = "Speech recognition device failed - restoring the previous device...";
+}
+
+void AppController::queue_rewrite_rollback_locked(std::string error) {
+    if (!rewrite_device_change_ || rewrite_device_change_->rolling_back) return;
+    rewrite_device_change_->rolling_back = true;
+    rewrite_device_change_->failure = std::move(error);
+    rewrite_rollback_queued_ = true;
+    rewrite_ready_deadline_.reset();
+    state_.requested_rewrite_use_gpu.reset();
+    state_.device_change_error = rewrite_device_change_->failure;
+    state_.error = rewrite_device_change_->failure;
+    state_.status = "AI cleanup device failed - restoring the previous device...";
+}
+
+void AppController::handle_asr_start_failure_locked(std::string error) {
+    asr_ready_deadline_.reset();
+    if (asr_device_change_ && !asr_device_change_->rolling_back) {
+        queue_asr_rollback_locked(std::move(error));
+        return;
+    }
+    if (asr_device_change_) {
+        error = asr_device_change_->failure +
+            " Restoring the previous speech recognition device also failed: " + error;
+        state_.requested_asr_use_gpu.reset();
+        asr_device_change_.reset();
+        asr_rollback_queued_ = false;
+        state_.device_change_error = error;
+    }
+    state_.asr_worker_state = WorkerState::Failed;
+    set_error_locked(std::move(error));
+}
+
+void AppController::handle_rewrite_start_failure_locked(std::string error) {
+    rewrite_ready_deadline_.reset();
+    if (rewrite_device_change_ && !rewrite_device_change_->rolling_back) {
+        queue_rewrite_rollback_locked(std::move(error));
+        return;
+    }
+    if (rewrite_device_change_) {
+        error = rewrite_device_change_->failure +
+            " Restoring the previous AI cleanup device also failed: " + error;
+        state_.requested_rewrite_use_gpu.reset();
+        rewrite_device_change_.reset();
+        rewrite_rollback_queued_ = false;
+        state_.device_change_error = error;
+    }
+    state_.rewrite_worker_state = WorkerState::Failed;
+    state_.error = std::move(error);
+    if (state_.mode == DictationMode::Finalizing && !state_.raw_final_text.empty()) {
+        state_.pipeline_debug.rewrite_decision =
+            "Preserved raw: the cleanup worker could not become ready.";
+        complete_with_raw_fallback_locked(
+            "Cleanup unavailable - review the raw transcript and press Enter to insert",
+            state_.error);
+    } else {
+        state_.status = "AI cleanup unavailable - raw dictation remains ready";
     }
 }
 
@@ -556,18 +793,16 @@ void AppController::refresh_transcript_locked() {
 }
 
 bool AppController::dispatch_final_cleanup_locked() {
-    if (active_rewrite_ || !state_.rewrite_ready ||
+    if (active_rewrite_ || state_.rewrite_worker_state != WorkerState::Ready ||
         state_.cleanup_mode != CleanupMode::Ai || state_.raw_final_text.empty()) return false;
-    const auto now = std::chrono::steady_clock::now();
     ActiveRewrite active;
     active.id = next_id_locked("rewrite-final");
-    active.started = now;
     active_rewrite_ = active;
     state_.rewrite_in_progress = true;
     state_.status = "Cleaning up the complete dictation...";
 
     const nlohmann::json command = {
-            {"v", 1}, {"type", "rewrite"}, {"id", active.id},
+            {"v", protocol::kVersion}, {"type", "rewrite"}, {"id", active.id},
             {"requestId", active.id}, {"sessionId", dictation_id_},
             {"language", state_.language},
             {"text", state_.raw_final_text}};
@@ -586,8 +821,7 @@ bool AppController::dispatch_final_cleanup_locked() {
             "Dispatch failed before the rewrite worker accepted the request: " + error;
         clear_active_rewrite_locked();
         if (!rewrite_.running()) {
-            rewrite_unavailable_ = true;
-            state_.rewrite_ready = false;
+            state_.rewrite_worker_state = WorkerState::Failed;
         }
         complete_with_raw_fallback_locked(
             "Cleanup could not start - review the raw transcript and press Enter to insert",
@@ -603,6 +837,7 @@ void AppController::clear_active_rewrite_locked() {
 }
 
 void AppController::complete_with_raw_fallback_locked(std::string status, std::string error) {
+    final_cleanup_deadline_.reset();
     state_.live_text = state_.raw_final_text;
     state_.pipeline_debug.composed_text = state_.raw_final_text;
     state_.insertion_confirmation_required = true;
@@ -614,18 +849,22 @@ void AppController::complete_with_raw_fallback_locked(std::string status, std::s
 void AppController::finish_dictation_locked() {
     clear_active_rewrite_locked();
     if (state_.cleanup_mode == CleanupMode::Ai) {
+        final_cleanup_deadline_ = std::chrono::steady_clock::now() +
+            config_.final_cleanup_timeout;
         state_.insertion_confirmation_required = true;
-        if (rewrite_unavailable_) {
+        if (state_.rewrite_worker_state == WorkerState::Failed ||
+            state_.rewrite_worker_state == WorkerState::Stopped) {
             complete_with_raw_fallback_locked(
                 "Cleanup unavailable - review the raw transcript and press Enter to insert",
                 state_.error.empty() ? "AI cleanup is unavailable." : state_.error);
-        } else if (state_.rewrite_ready) {
+        } else if (state_.rewrite_worker_state == WorkerState::Ready) {
             dispatch_final_cleanup_locked();
         } else {
             state_.status = "Waiting for the cleanup model to finish loading...";
         }
         return;
     }
+    final_cleanup_deadline_.reset();
     state_.live_text = state_.raw_final_text;
     state_.insertion_confirmation_required = false;
     state_.status = "Dictation complete using the final raw transcript";
@@ -633,6 +872,7 @@ void AppController::finish_dictation_locked() {
 }
 
 void AppController::set_error_locked(std::string message) {
+    final_cleanup_deadline_.reset();
     state_.mode = DictationMode::Error;
     state_.audio_rms = 0.0F;
     state_.audio_peak = 0.0F;

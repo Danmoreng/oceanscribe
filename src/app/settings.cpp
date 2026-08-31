@@ -339,35 +339,37 @@ bool ReconcilePendingDeviceSettings(
     PendingDeviceSettings& pending,
     AppSettings& settings,
     std::string& notice) {
-    if (snapshot.mode == DictationMode::Error &&
-        (pending.asr_device || pending.rewrite_device)) {
-        pending.asr_device.reset();
-        pending.rewrite_device.reset();
-        notice = "The worker could not start. The previous saved device was kept.";
-        return false;
-    }
-
     bool changed = false;
-    if (pending.asr_device && snapshot.asr_ready) {
+    if (pending.asr_device && !snapshot.requested_asr_use_gpu &&
+        snapshot.asr_worker_state != WorkerState::Starting) {
         const ComputeDevice active = snapshot.asr_use_gpu
             ? ComputeDevice::Gpu : ComputeDevice::Cpu;
         if (active == *pending.asr_device) {
             settings.asr_device = active;
-            pending.asr_device.reset();
             changed = true;
+        } else {
+            notice = snapshot.device_change_error.empty()
+                ? "The speech recognition worker could not use the requested device."
+                : snapshot.device_change_error;
         }
+        pending.asr_device.reset();
     }
     if (pending.rewrite_device &&
-        (snapshot.rewrite_ready || snapshot.cleanup_mode == CleanupMode::Off)) {
+        !snapshot.requested_rewrite_use_gpu &&
+        snapshot.rewrite_worker_state != WorkerState::Starting) {
         const ComputeDevice active = snapshot.rewrite_use_gpu
             ? ComputeDevice::Gpu : ComputeDevice::Cpu;
         if (active == *pending.rewrite_device) {
             settings.rewrite_device = active;
-            pending.rewrite_device.reset();
             changed = true;
+        } else {
+            notice = snapshot.device_change_error.empty()
+                ? "The AI cleanup worker could not use the requested device."
+                : snapshot.device_change_error;
         }
+        pending.rewrite_device.reset();
     }
-    if (changed) notice.clear();
+    if (changed && snapshot.device_change_error.empty()) notice.clear();
     return changed;
 }
 

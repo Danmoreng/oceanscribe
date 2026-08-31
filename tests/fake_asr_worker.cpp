@@ -19,15 +19,23 @@ void emit(nlohmann::json message) {
 int main(int argc, char** argv) {
     bool gpu = false;
     bool fail_gpu = false;
+    bool hang_ready = false;
     for (int index = 1; index < argc; ++index) {
         const std::string argument = argv[index];
         if (argument == "--gpu") {
             gpu = true;
         } else if (argument == "--model" && index + 1 < argc) {
-            fail_gpu = std::string(argv[++index]).find("fail-gpu") != std::string::npos;
+            const std::string model = argv[++index];
+            fail_gpu = model.find("fail-gpu") != std::string::npos;
+            hang_ready = model.find("hang-ready") != std::string::npos;
         }
     }
+    if (hang_ready) {
+        std::this_thread::sleep_for(std::chrono::seconds(10));
+        return 0;
+    }
     if (gpu && fail_gpu) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(80));
         emit({
             {"type", "error"},
             {"code", "TEST_GPU_START_FAILED"},

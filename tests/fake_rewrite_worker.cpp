@@ -18,13 +18,39 @@ int main(int argc, char** argv) {
     bool fail_load = false;
     bool fail_rewrite = false;
     bool truncate_rewrite = false;
+    bool fail_gpu = false;
+    bool gpu = false;
+    bool hang_ready = false;
+    bool slow_ready = false;
     for (int index = 1; index < argc; ++index) {
         if (std::string(argv[index]) == "--model" && index + 1 < argc) {
             const std::string model = argv[++index];
             fail_load = model.find("fail-load") != std::string::npos;
             fail_rewrite = model.find("fail-rewrite") != std::string::npos;
             truncate_rewrite = model.find("truncate-rewrite") != std::string::npos;
+            fail_gpu = model.find("fail-gpu") != std::string::npos;
+            hang_ready = model.find("hang-ready") != std::string::npos;
+            slow_ready = model.find("slow-ready") != std::string::npos;
+        } else if (std::string(argv[index]) == "--gpu-layers") {
+            gpu = true;
+            if (index + 1 < argc) ++index;
         }
+    }
+    if (hang_ready) {
+        std::this_thread::sleep_for(std::chrono::seconds(10));
+        return 0;
+    }
+    if (slow_ready) {
+        std::this_thread::sleep_for(std::chrono::seconds(2));
+    }
+    if (gpu && fail_gpu) {
+        emit({
+            {"type", "error"},
+            {"code", "TEST_GPU_START_FAILED"},
+            {"message", "simulated rewrite GPU startup failure"},
+            {"recoverable", false},
+        });
+        return 1;
     }
     if (fail_load) {
         emit({

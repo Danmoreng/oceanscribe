@@ -54,8 +54,8 @@ int main() {
     const auto raw_ready = wait_until(raw_controller, [](const auto& state) {
         return state.mode == DictationMode::Ready;
     });
-    assert(raw_ready.asr_ready);
-    assert(!raw_ready.rewrite_ready);
+    assert(raw_ready.asr_worker_state == oceanscribe::app::WorkerState::Ready);
+    assert(raw_ready.rewrite_worker_state == oceanscribe::app::WorkerState::Stopped);
     assert(raw_ready.cleanup_mode == CleanupMode::Off);
 
     oceanscribe::app::AppSettings shared_settings;
@@ -102,7 +102,7 @@ int main() {
 
     assert(raw_controller.set_cleanup_mode(CleanupMode::Ai));
     const auto cleanup_ready = wait_until(raw_controller, [](const auto& state) {
-        return state.rewrite_ready;
+        return state.rewrite_worker_state == oceanscribe::app::WorkerState::Ready;
     });
     assert(cleanup_ready.cleanup_mode == CleanupMode::Ai);
 
@@ -112,7 +112,8 @@ int main() {
     });
     assert(raw_controller.set_rewrite_device(true));
     const auto both_gpu = wait_until(raw_controller, [](const auto& state) {
-        return state.rewrite_ready && state.rewrite_use_gpu;
+        return state.rewrite_worker_state == oceanscribe::app::WorkerState::Ready &&
+            state.rewrite_use_gpu;
     });
     assert(both_gpu.asr_use_gpu);
 
@@ -172,7 +173,7 @@ int main() {
     assert(raw_controller.set_cleanup_mode(CleanupMode::Off));
     const auto disabled = raw_controller.snapshot();
     assert(disabled.cleanup_mode == CleanupMode::Off);
-    assert(!disabled.rewrite_ready);
+    assert(disabled.rewrite_worker_state == oceanscribe::app::WorkerState::Stopped);
     assert(raw_controller.set_rewrite_device(false));
 
     auto rewrite_failure_config = config(CleanupMode::Ai);
@@ -180,7 +181,8 @@ int main() {
     oceanscribe::app::AppController rewrite_failure_controller;
     assert(rewrite_failure_controller.start(rewrite_failure_config));
     wait_until(rewrite_failure_controller, [](const auto& state) {
-        return state.mode == DictationMode::Ready && state.rewrite_ready;
+        return state.mode == DictationMode::Ready &&
+            state.rewrite_worker_state == oceanscribe::app::WorkerState::Ready;
     });
     rewrite_failure_controller.toggle_recording();
     wait_until(rewrite_failure_controller, [](const auto& state) {
@@ -200,7 +202,8 @@ int main() {
     oceanscribe::app::AppController truncating_controller;
     assert(truncating_controller.start(truncating_config));
     wait_until(truncating_controller, [](const auto& state) {
-        return state.mode == DictationMode::Ready && state.rewrite_ready;
+        return state.mode == DictationMode::Ready &&
+            state.rewrite_worker_state == oceanscribe::app::WorkerState::Ready;
     });
     truncating_controller.toggle_recording();
     wait_until(truncating_controller, [](const auto& state) {
@@ -222,13 +225,14 @@ int main() {
     const auto load_failure_ready = wait_until(load_failure_controller, [](const auto& state) {
         return state.mode == DictationMode::Ready;
     });
-    assert(load_failure_ready.asr_ready);
-    assert(!load_failure_ready.rewrite_ready);
+    assert(load_failure_ready.asr_worker_state == oceanscribe::app::WorkerState::Ready);
+    assert(load_failure_ready.rewrite_worker_state == oceanscribe::app::WorkerState::Failed);
     assert(!load_failure_ready.error.empty());
     assert(load_failure_controller.set_cleanup_mode(CleanupMode::Off));
     assert(load_failure_controller.set_cleanup_mode(CleanupMode::Ai));
     const auto retried_failure = wait_until(load_failure_controller, [](const auto& state) {
-        return state.mode == DictationMode::Ready && !state.rewrite_ready &&
+        return state.mode == DictationMode::Ready &&
+            state.rewrite_worker_state == oceanscribe::app::WorkerState::Failed &&
             !state.error.empty();
     });
     assert(retried_failure.cleanup_mode == CleanupMode::Ai);
@@ -241,16 +245,85 @@ int main() {
         return state.mode == DictationMode::Ready;
     });
     assert(recovery_controller.set_asr_device(true));
-    const auto gpu_failure = wait_until(recovery_controller, [](const auto& state) {
-        return state.mode == DictationMode::Error;
-    });
-    assert(oceanscribe::app::CanSetComputeDevice(gpu_failure));
-    assert(recovery_controller.set_asr_device(false));
     const auto recovered = wait_until(recovery_controller, [](const auto& state) {
-        return state.mode == DictationMode::Ready;
+        return state.mode == DictationMode::Ready &&
+            state.asr_worker_state == oceanscribe::app::WorkerState::Ready &&
+            !state.requested_asr_use_gpu;
     });
-    assert(!recovered.asr_use_gpu && recovered.asr_ready);
-    assert(!recovered.rewrite_ready);
+    assert(!recovered.asr_use_gpu);
+    assert(recovered.rewrite_worker_state == oceanscribe::app::WorkerState::Stopped);
+    assert(recovered.device_change_error.find("simulated ASR GPU startup failure") !=
+        std::string::npos);
+    assert(recovery_controller.set_asr_device(true));
+    const auto retried_gpu = recovery_controller.snapshot();
+    assert(retried_gpu.requested_asr_use_gpu == true);
+    wait_until(recovery_controller, [](const auto& state) {
+        return state.mode == DictationMode::Ready &&
+            state.asr_worker_state == oceanscribe::app::WorkerState::Ready &&
+            !state.requested_asr_use_gpu && !state.asr_use_gpu;
+    });
+
+    auto rewrite_recovery_config = config(CleanupMode::Ai);
+    rewrite_recovery_config.rewrite_model = "fail-gpu-rewrite.gguf";
+    oceanscribe::app::AppController rewrite_recovery_controller;
+    assert(rewrite_recovery_controller.start(rewrite_recovery_config));
+    wait_until(rewrite_recovery_controller, [](const auto& state) {
+        return state.mode == DictationMode::Ready &&
+            state.rewrite_worker_state == oceanscribe::app::WorkerState::Ready;
+    });
+    assert(rewrite_recovery_controller.set_rewrite_device(true));
+    const auto rewrite_recovered = wait_until(rewrite_recovery_controller, [](const auto& state) {
+        return state.rewrite_worker_state == oceanscribe::app::WorkerState::Ready &&
+            !state.requested_rewrite_use_gpu && !state.rewrite_use_gpu &&
+            !state.device_change_error.empty();
+    });
+    assert(rewrite_recovered.device_change_error.find(
+        "simulated rewrite GPU startup failure") != std::string::npos);
+
+    auto asr_timeout_config = config(CleanupMode::Off);
+    asr_timeout_config.asr_model = "hang-ready-asr.gguf";
+    asr_timeout_config.worker_ready_timeout = 200ms;
+    oceanscribe::app::AppController asr_timeout_controller;
+    assert(asr_timeout_controller.start(asr_timeout_config));
+    const auto asr_timeout = wait_until(asr_timeout_controller, [](const auto& state) {
+        return state.mode == DictationMode::Error &&
+            state.asr_worker_state == oceanscribe::app::WorkerState::Failed;
+    });
+    assert(asr_timeout.error.find("startup timed out") != std::string::npos);
+    assert(oceanscribe::app::CanSetComputeDevice(asr_timeout));
+
+    auto rewrite_timeout_config = config(CleanupMode::Ai);
+    rewrite_timeout_config.rewrite_model = "hang-ready-rewrite.gguf";
+    rewrite_timeout_config.worker_ready_timeout = 200ms;
+    oceanscribe::app::AppController rewrite_timeout_controller;
+    assert(rewrite_timeout_controller.start(rewrite_timeout_config));
+    const auto rewrite_timeout = wait_until(rewrite_timeout_controller, [](const auto& state) {
+        return state.mode == DictationMode::Ready &&
+            state.rewrite_worker_state == oceanscribe::app::WorkerState::Failed;
+    });
+    assert(rewrite_timeout.error.find("startup timed out") != std::string::npos);
+
+    auto cleanup_deadline_config = config(CleanupMode::Ai);
+    cleanup_deadline_config.rewrite_model = "slow-ready-rewrite.gguf";
+    cleanup_deadline_config.worker_ready_timeout = 5s;
+    cleanup_deadline_config.final_cleanup_timeout = 250ms;
+    oceanscribe::app::AppController cleanup_deadline_controller;
+    assert(cleanup_deadline_controller.start(cleanup_deadline_config));
+    wait_until(cleanup_deadline_controller, [](const auto& state) {
+        return state.mode == DictationMode::Ready &&
+            state.rewrite_worker_state == oceanscribe::app::WorkerState::Starting;
+    });
+    cleanup_deadline_controller.toggle_recording();
+    wait_until(cleanup_deadline_controller, [](const auto& state) {
+        return state.mode == DictationMode::Recording && !state.live_text.empty();
+    });
+    cleanup_deadline_controller.toggle_recording();
+    const auto cleanup_timed_out = wait_until(cleanup_deadline_controller, [](const auto& state) {
+        return state.mode == DictationMode::Complete &&
+            state.pipeline_debug.rewrite_request_status == "Timed out";
+    });
+    assert(cleanup_timed_out.live_text == cleanup_timed_out.raw_final_text);
+    assert(cleanup_timed_out.error.find("timed out") != std::string::npos);
 
     std::cout << "Final cleanup controller tests passed\n";
     return 0;

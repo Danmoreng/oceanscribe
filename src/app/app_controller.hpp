@@ -22,6 +22,15 @@ struct AppConfig {
     CleanupMode cleanup_mode = CleanupMode::Off;
     bool asr_use_gpu = false;
     bool rewrite_use_gpu = false;
+    std::chrono::milliseconds worker_ready_timeout = std::chrono::seconds(90);
+    std::chrono::milliseconds final_cleanup_timeout = std::chrono::seconds(35);
+};
+
+enum class WorkerState {
+    Stopped,
+    Starting,
+    Ready,
+    Failed,
 };
 
 enum class DictationMode {
@@ -51,8 +60,8 @@ struct PipelineDebugSnapshot {
 struct AppSnapshot {
     DictationMode mode = DictationMode::Starting;
     CleanupMode cleanup_mode = CleanupMode::Off;
-    bool asr_ready = false;
-    bool rewrite_ready = false;
+    WorkerState asr_worker_state = WorkerState::Starting;
+    WorkerState rewrite_worker_state = WorkerState::Stopped;
     bool rewrite_in_progress = false;
     bool insertion_confirmation_required = false;
     float audio_rms = 0.0F;
@@ -67,6 +76,9 @@ struct AppSnapshot {
     std::string language = "auto";
     bool asr_use_gpu = false;
     bool rewrite_use_gpu = false;
+    std::optional<bool> requested_asr_use_gpu;
+    std::optional<bool> requested_rewrite_use_gpu;
+    std::string device_change_error;
     PipelineDebugSnapshot pipeline_debug;
 };
 
@@ -92,7 +104,13 @@ public:
 private:
     struct ActiveRewrite {
         std::string id;
-        std::chrono::steady_clock::time_point started;
+    };
+
+    struct DeviceChange {
+        bool requested_use_gpu = false;
+        bool previous_use_gpu = false;
+        bool rolling_back = false;
+        std::string failure;
     };
 
     bool start_asr_worker(const AppConfig& config, std::string& error);
@@ -102,6 +120,10 @@ private:
     void handle_asr_message(const nlohmann::json& message);
     void handle_rewrite_message(const nlohmann::json& message);
     void update_ready_state_locked();
+    void handle_asr_start_failure_locked(std::string error);
+    void handle_rewrite_start_failure_locked(std::string error);
+    void queue_asr_rollback_locked(std::string error);
+    void queue_rewrite_rollback_locked(std::string error);
     void refresh_transcript_locked();
     bool dispatch_final_cleanup_locked();
     void clear_active_rewrite_locked();
@@ -118,8 +140,14 @@ private:
     std::string finished_asr_text_;
     std::string current_asr_hypothesis_;
     std::optional<ActiveRewrite> active_rewrite_;
+    std::optional<DeviceChange> asr_device_change_;
+    std::optional<DeviceChange> rewrite_device_change_;
+    std::optional<std::chrono::steady_clock::time_point> asr_ready_deadline_;
+    std::optional<std::chrono::steady_clock::time_point> rewrite_ready_deadline_;
+    std::optional<std::chrono::steady_clock::time_point> final_cleanup_deadline_;
     std::uint64_t request_sequence_ = 0;
-    bool rewrite_unavailable_ = false;
+    bool asr_rollback_queued_ = false;
+    bool rewrite_rollback_queued_ = false;
     bool language_restart_pending_ = false;
     std::string session_id_;
     std::string dictation_id_;
