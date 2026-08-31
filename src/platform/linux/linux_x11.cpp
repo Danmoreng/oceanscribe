@@ -12,6 +12,12 @@ namespace oceanscribe::linux_x11 {
 namespace {
 
 constexpr unsigned int kQuitModifiers = ControlMask | Mod1Mask;
+thread_local int g_x11_error_code = Success;
+
+int CaptureX11Error(Display*, XErrorEvent* event) {
+    g_x11_error_code = event ? event->error_code : BadImplementation;
+    return 0;
+}
 
 unsigned int X11HotkeyModifiers(const app::GlobalHotkey& hotkey) {
     unsigned int modifiers = 0;
@@ -30,6 +36,12 @@ KeySym X11HotkeyKeySym(const app::GlobalHotkey& hotkey) {
 std::string DisplayError(const char* message) {
     const char* display = std::getenv("DISPLAY");
     return std::string(message) + (display ? std::string(" (DISPLAY=") + display + ")" : "");
+}
+
+std::string X11ErrorText(Display* display, int code) {
+    std::array<char, 256> buffer{};
+    XGetErrorText(display, code, buffer.data(), static_cast<int>(buffer.size()));
+    return buffer.data();
 }
 
 } // namespace
@@ -118,10 +130,35 @@ bool X11Desktop::set_record_hotkey(
         error = "The recording shortcut key is unavailable on this keyboard layout.";
         return false;
     }
+    const unsigned int modifiers = X11HotkeyModifiers(hotkey);
+    if (key == toggle_key_ && modifiers == toggle_modifiers_) {
+        error.clear();
+        return true;
+    }
+
+    // Flush unrelated asynchronous errors before temporarily capturing the
+    // result of the new passive grab. The old shortcut remains active until
+    // every lock-mask variant of the replacement has succeeded.
+    XSync(display_, False);
+    g_x11_error_code = Success;
+    XErrorHandler previous_handler = XSetErrorHandler(CaptureX11Error);
+    grab_key(key, modifiers, true);
+    XSync(display_, False);
+    XSetErrorHandler(previous_handler);
+
+    if (g_x11_error_code != Success) {
+        grab_key(key, modifiers, false);
+        XSync(display_, False);
+        error = g_x11_error_code == BadAccess
+            ? app::GlobalHotkeyName(hotkey) + " is already used by another application."
+            : "Could not register the recording shortcut: " +
+                X11ErrorText(display_, g_x11_error_code);
+        return false;
+    }
+
     if (toggle_key_ != 0) grab_key(toggle_key_, toggle_modifiers_, false);
     toggle_key_ = key;
-    toggle_modifiers_ = X11HotkeyModifiers(hotkey);
-    grab_key(toggle_key_, toggle_modifiers_, true);
+    toggle_modifiers_ = modifiers;
     XSync(display_, False);
     error.clear();
     return true;
