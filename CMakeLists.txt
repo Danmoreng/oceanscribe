@@ -78,6 +78,29 @@ oceanscribe_enable_test_assertions(oceanscribe-audio-spectrum-tests)
 
 find_package(Threads REQUIRED)
 
+add_executable(oceanscribe-fake-process-worker tests/fake_worker_process.cpp)
+target_include_directories(oceanscribe-fake-process-worker PRIVATE
+    include
+    third_party/nlohmann-json/single_include
+)
+
+add_executable(oceanscribe-worker-process-tests
+    tests/worker_process_test.cpp
+    src/app/worker_process.cpp
+)
+target_include_directories(oceanscribe-worker-process-tests PRIVATE
+    src
+    include
+    third_party/nlohmann-json/single_include
+)
+target_link_libraries(oceanscribe-worker-process-tests PRIVATE oceanscribe_protocol Threads::Threads)
+target_compile_definitions(oceanscribe-worker-process-tests PRIVATE
+    OCEANSCRIBE_FAKE_PROCESS_WORKER="$<TARGET_FILE:oceanscribe-fake-process-worker>"
+)
+add_test(NAME oceanscribe_worker_process COMMAND oceanscribe-worker-process-tests)
+set_tests_properties(oceanscribe_worker_process PROPERTIES TIMEOUT 15)
+oceanscribe_enable_test_assertions(oceanscribe-worker-process-tests)
+
 add_executable(oceanscribe-model-smoke
     tools/model_smoke.cpp
     src/app/worker_process.cpp
